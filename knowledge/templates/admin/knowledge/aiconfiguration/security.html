@@ -1,0 +1,35 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div style="max-width:680px">
+<p style="padding:14px;border:1px solid var(--hairline-color);border-radius:8px">
+<strong>Lokalna Ollama — tajemnica konfiguracji produktu</strong><br>
+Dostęp do parametrów ma wyłącznie przypisany administrator, po podaniu osobnego hasła. Sesja odblokowania wygasa po 10 minutach.
+</p>
+{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+{% if unlocked %}
+<p>Dostęp czasowo odblokowany.</p>
+<p><a class="button" href="{% url 'admin:knowledge_aiconfiguration_change' 1 %}">Przejdź do parametrów lokalnej Ollama</a></p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="lock"><button class="button" type="submit">Zablokuj natychmiast</button></form>
+{% elif not config.change_password_hash %}
+<h2>Pierwsze nadanie hasła</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="setup">
+<p><label>Nowe hasło (min. 12 znaków)<br><input type="password" name="password" required autocomplete="new-password"></label></p>
+<p><label>Powtórz hasło<br><input type="password" name="repeat_password" required autocomplete="new-password"></label></p>
+<button class="default" type="submit">Ustaw hasło</button></form>
+{% else %}
+<h2>Odblokowanie lokalnej konfiguracji</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="unlock">
+<p><label>Hasło konfiguracji lokalnej<br><input type="password" name="password" required autocomplete="current-password"></label></p>
+<button class="default" type="submit">Odblokuj na 10 minut</button></form>
+{% endif %}
+{% if config.change_password_hash %}
+<details style="margin-top:24px"><summary>Zmień hasło lokalnej konfiguracji</summary>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="rotate">
+<p><label>Dotychczasowe hasło<br><input type="password" name="password" required autocomplete="current-password"></label></p>
+<p><label>Nowe hasło (min. 12 znaków)<br><input type="password" name="new_password" required autocomplete="new-password"></label></p>
+<p><label>Powtórz nowe hasło<br><input type="password" name="repeat_password" required autocomplete="new-password"></label></p>
+<button type="submit">Zmień hasło i zablokuj</button></form>
+</details>
+{% endif %}
+</div>
+{% endblock %}

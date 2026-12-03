@@ -1,0 +1,15 @@
+{% extends 'admin/change_form.html' %}
+{% block object-tools-items %}
+{% if local_ai_owner %}<li><a href="{% url 'admin:knowledge_aiconfiguration_security' %}">Moja chroniona konfiguracja lokalnej Ollama</a></li>{% endif %}
+{% if original %}<li><a href="{% url 'admin:knowledge_sharedcloudaiconfiguration_test' %}">Przetestuj wspólne API</a></li>{% endif %}
+{{ block.super }}
+{% endblock %}
+{% block after_field_sets %}
+{{ block.super }}
+<p style="padding:12px;border-left:3px solid var(--primary,#417690);">
+Wspólna konfiguracja API — widoczna i edytowalna dla wszystkich administratorów Django bez hasła lokalnej Ollama.
+Wszelkie zmiany są wspólne dla wszystkich administratorów. Klucze API są szyfrowane i nigdy nie wyświetlają się jawnie.
+Lokalne ustawienia Ollama są oddzielne i chronione hasłem właściciela.
+Zmiana modelu embeddingów wymaga ponownego indeksowania dokumentów.
+</p>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% if diagnostics %}
+<section class="rag-stage-timing" aria-label="Szczegółowe czasy wykonania RAG" style="margin: 1rem 0; padding: 1rem; border: 1px solid #9995; border-radius: 0.6rem;">
+  <h4 style="margin-top: 0;">Szczegółowe pomiary RAG</h4>
+  {% if diagnostics.cache_hit %}
+    <p>Odpowiedź z pamięci podręcznej (cache). Embedding, pobranie dokumentów, ranking i generowanie nie były uruchamiane ponownie.</p>
+  {% else %}
+    <table style="width:100%; border-collapse:collapse; text-align:left;">
+      <thead><tr><th scope="col">Etap</th><th scope="col">Czas</th></tr></thead>
+      <tbody>
+        <tr><td>Embedding pytania (Ollama + komunikacja)</td><td>{% if diagnostics.embedding_ms is not None %}{{ diagnostics.embedding_ms|floatformat:2 }} ms{% else %}brak pomiaru{% endif %}</td></tr>
+        <tr><td>Pobieranie fragmentów (Django ORM)</td><td>{% if diagnostics.db_fetch_ms is not None %}{{ diagnostics.db_fetch_ms|floatformat:2 }} ms{% else %}brak pomiaru{% endif %}</td></tr>
+        <tr><td>Ranking (cosine / BM25 / RRF)</td><td>{% if diagnostics.ranking_ms is not None %}{{ diagnostics.ranking_ms|floatformat:2 }} ms{% else %}brak pomiaru{% endif %}</td></tr>
+        <tr><td>Budowanie źródeł i kontekstu</td><td>{% if diagnostics.context_build_ms is not None %}{{ diagnostics.context_build_ms|floatformat:2 }} ms{% else %}brak pomiaru{% endif %}</td></tr>
+        <tr><td>Generowanie odpowiedzi</td><td>{{ diagnostics.generation_ms }} ms</td></tr>
+        <tr><td>Wyszukiwanie łącznie</td><td>{{ diagnostics.search_ms }} ms</td></tr>
+        <tr><td>Cały proces</td><td>{{ diagnostics.total_ms }} ms</td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:.875em; opacity:.85; margin-bottom:0;">Pomiar jest czasem rzeczywistym (wall-clock). Różnica między sumą etapów a czasem całkowitym obejmuje m.in. przygotowanie klucza cache, inne operacje i zapisy do bazy. Szczegółowe pomiary dotyczą bieżącego zapytania i nie są zapisywane w osobnych kolumnach historii.</p>
+  {% endif %}
+</section>
+{% endif %}

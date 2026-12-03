@@ -1,0 +1,30 @@
+{% if diagnostics and diagnostics.usage %}
+<section class="rag-api-usage" aria-label="Zużycie OpenAI API" style="margin:1rem 0;padding:1rem;border:1px solid #9995;border-radius:.6rem;">
+  <h4 style="margin-top:0;">Tokeny i koszty OpenAI API — v4.15.0</h4>
+  {% if diagnostics.cache_hit %}
+    <p>Odpowiedź z cache Django — nie wykonano nowego żądania generowania do API i nie naliczono nowego kosztu.</p>
+  {% elif diagnostics.usage.calls == 0 %}
+    <p>Brak zarejestrowanych wywołań OpenAI API w bieżącym żądaniu. Jeżeli odpowiedź została wygenerowana w chmurze, sprawdź integrację w ai_providers.py.</p>
+  {% else %}
+    <p>Model: {{ diagnostics.usage.models|default:"nieznany" }} · Wywołania: {{ diagnostics.usage.calls }}</p>
+    <table><tbody>
+      <tr><th>Tokeny wejściowe</th><td>{{ diagnostics.usage.input_tokens }}</td></tr>
+      <tr><th>W tym z cache OpenAI</th><td>{{ diagnostics.usage.cached_input_tokens }}</td></tr>
+      <tr><th>Tokeny wyjściowe</th><td>{{ diagnostics.usage.output_tokens }}</td></tr>
+      <tr><th>Tokeny łącznie</th><td>{{ diagnostics.usage.total_tokens }}</td></tr>
+      <tr><th>Koszt szacunkowy (USD)</th><td>{% if diagnostics.usage.cost_usd is not None %}${{ diagnostics.usage.cost_usd }}{% else %}nieustalony{% endif %}</td></tr>
+    </tbody></table>
+    {% if diagnostics.usage.usage_missing_calls %}<p><strong>Uwaga:</strong> {{ diagnostics.usage.usage_missing_calls }} wywołań nie zawierało pełnych danych usage. Koszt może być niepełny.</p>{% endif %}
+  {% endif %}
+  {% if diagnostics.usage_storage_error %}<p><strong>Uwaga:</strong> nie udało się zapisać danych rozliczeniowych — sprawdź uprawnienia pliku i logi serwera.</p>{% endif %}
+  {% if diagnostics.usage_totals %}
+    <h5>Historia zużycia (UTC)</h5>
+    <table><thead><tr><th>Okres</th><th>Żądania</th><th>Tokeny wej./wyj.</th><th>Koszt znany (USD)</th><th>Nieznane koszty</th></tr></thead><tbody>
+      <tr><td>Dzisiaj</td><td>{{ diagnostics.usage_totals.today.calls }}</td><td>{{ diagnostics.usage_totals.today.input_tokens }} / {{ diagnostics.usage_totals.today.output_tokens }}</td><td>${{ diagnostics.usage_totals.today.cost_usd }}</td><td>{{ diagnostics.usage_totals.today.unknown_cost_calls }}</td></tr>
+      <tr><td>Ten miesiąc</td><td>{{ diagnostics.usage_totals.month.calls }}</td><td>{{ diagnostics.usage_totals.month.input_tokens }} / {{ diagnostics.usage_totals.month.output_tokens }}</td><td>${{ diagnostics.usage_totals.month.cost_usd }}</td><td>{{ diagnostics.usage_totals.month.unknown_cost_calls }}</td></tr>
+      <tr><td>Cały okres monitoringu</td><td>{{ diagnostics.usage_totals.all.calls }}</td><td>{{ diagnostics.usage_totals.all.input_tokens }} / {{ diagnostics.usage_totals.all.output_tokens }}</td><td>${{ diagnostics.usage_totals.all.cost_usd }}</td><td>{{ diagnostics.usage_totals.all.unknown_cost_calls }}</td></tr>
+    </tbody></table>
+  {% endif %}
+  <p style="font-size:.875em;opacity:.85;">Koszty są szacunkowe i bazują na polu usage zwróconym przez API. Zapis dotyczy nowych wywołań od instalacji monitoringu; nie odtwarza poprzednich kosztów.</p>
+</section>
+{% endif %}

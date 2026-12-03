@@ -1,0 +1,41 @@
+{% if diagnostics and diagnostics.quality %}
+<section class="rag-quality-check" aria-label="Kontrola jakości odpowiedzi" style="margin:1rem 0;padding:1rem;border:1px solid #9995;border-radius:.6rem;">
+  <h4 style="margin-top:0;">Kontrola cytowań i kompletności — v4.14.5</h4>
+  {% if diagnostics.quality.status == 'warning' %}
+    <p><strong>Wykryto możliwe problemy z odpowiedzią:</strong></p>
+    <ul>{% for warning in diagnostics.quality.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+  {% elif diagnostics.quality.status == 'not_checked' %}
+    <p>Kontrola nie została wykonana ponownie (odpowiedź z cache).</p>
+  {% else %}
+    <p>Nie wykryto problemów objętych automatycznymi regułami.</p>
+  {% endif %}
+  {% if diagnostics.quality.verified_cv_records %}
+    <p>Sprawdzono pozycji doświadczenia zawodowego: {{ diagnostics.quality.verified_cv_records }}.
+      Brakujących: {{ diagnostics.quality.missing_cv_records|length }}.</p>
+  {% endif %}
+  {% if diagnostics.quality.citation_mismatches %}
+    <details><summary>Nieprawidłowo przypisane cytowania pozycji CV</summary>
+      <ul>{% for item in diagnostics.quality.citation_mismatches %}
+        <li>{{ item.item }} — {{ item.employer }}; w odpowiedzi: {{ item.cited|join:", " }}, w źródłach: {{ item.expected|join:", " }}</li>
+      {% endfor %}</ul>
+    </details>
+  {% endif %}
+  {% if diagnostics.quality.missing_cv_records %}
+    <details><summary>Pozycje potencjalnie pominięte</summary>
+      <ul>{% for item in diagnostics.quality.missing_cv_records %}
+        <li>{{ item.item }} — {{ item.employer }} ({{ item.period }}), fragment {{ item.source_position }}</li>
+      {% endfor %}</ul>
+    </details>
+  {% endif %}
+  {% if diagnostics.quality.unchecked_document_coverage %}
+    <details><summary>Fragmenty dokumentu niewłączone do kontekstu</summary>
+    <ul>{% for item in diagnostics.quality.unchecked_document_coverage %}
+      <li>{{ item.filename }} — pozycje fragmentów: {{ item.positions|join:", " }}</li>
+    {% endfor %}</ul></details>
+  {% endif %}
+  {% if diagnostics.quality_ms is not None %}
+    <p>Kontrola: {{ diagnostics.quality_ms|floatformat:2 }} ms.</p>
+  {% endif %}
+  <p style="font-size:.875em;opacity:.85;">{{ diagnostics.quality.note }} Kontrola dotyczy bieżącej odpowiedzi, bez dodatkowego wywołania AI i bez zapisywania wyniku w nowych kolumnach bazy.</p>
+</section>
+{% endif %}

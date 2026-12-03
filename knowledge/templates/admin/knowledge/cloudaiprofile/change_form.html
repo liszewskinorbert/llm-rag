@@ -1,0 +1,11 @@
+{% extends 'admin/change_form.html' %}
+{% block object-tools-items %}
+{% if original %}<li><a href="{% url 'admin:knowledge_cloudaiprofile_test' %}">Test moich modeli API</a></li>{% endif %}
+{{ block.super }}
+{% endblock %}
+{% block after_field_sets %}
+{{ block.super }}
+<p style="padding:12px;border-left:3px solid var(--primary,#417690);">
+Konfiguracja przypisana wyłącznie do Twojego konta administratora. Nie wymaga hasła lokalnego modelu. Klucze API są szyfrowane i nigdy nie są wyświetlane ponownie.
+Zmiana modelu embeddingów wymaga ponownego zindeksowania dokumentów tego użytkownika.</p>
+{% endblock %}

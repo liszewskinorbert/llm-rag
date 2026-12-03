@@ -1,0 +1,58 @@
+{% extends 'admin/base_site.html' %}
+{% block content %}
+<style>
+.ai-diagnostics { max-width:1100px; }
+.ai-diagnostics table { width:100%; margin-top:12px; border-collapse:collapse; }
+.ai-diagnostics th,.ai-diagnostics td { padding:8px; border-bottom:1px solid var(--hairline-color,#ddd); text-align:left; overflow-wrap:anywhere; }
+.ai-diagnostics pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--darkened-bg,#f4f4f4); padding:14px; border-radius:5px; }
+.ai-diagnostics .ok { color:var(--body-quiet-color,#257a40); font-weight:bold; }
+.ai-diagnostics .fail { color:#b71c1c; font-weight:bold; }
+.ai-diagnostics .note { padding:12px 0; color:var(--body-quiet-color,#666); }
+</style>
+<div class="ai-diagnostics">
+<p><a href="{{ change_url }}">Powrót do konfiguracji AI</a></p>
+<p><b>Model odpowiedzi:</b> {{ config.get_llm_provider_display }}<br>
+<b>Embeddingi:</b> {{ config.get_embedding_provider_display }}</p>
+<p class="note">Test używa wyłącznie przykładowego, niepoufnego tekstu. Wywołania chmurowe mogą kosztować. Wyniki pokazują faktyczne wartości wysłane do API — Ollama nie zwraca osobnego potwierdzenia zastosowania każdego parametru.</p>
+<form method="post">{% csrf_token %}
+<p><label><input type="checkbox" name="llm" checked> Test odpowiedzi LLM i parametrów generowania</label></p>
+<p><label><input type="checkbox" name="embeddings" checked> Test embeddingów</label></p>
+<button type="submit" class="default">Uruchom test diagnostyczny</button>
+</form>
+{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+{% if result %}
+<h2>Wyniki diagnostyki</h2>
+{% if result.llm_diagnostics %}
+{% with d=result.llm_diagnostics %}
+<h3>Model generowania odpowiedzi</h3>
+<p><b>Dostawca:</b> {{ d.provider }} | <b>Model:</b> {{ d.model }}</p>
+<p><b>Czas całkowity żądania (Django):</b> {{ d.wall_ms }} ms</p>
+{% if d.server_total_ms != None %}<p><b>Czas po stronie Ollama:</b> {{ d.server_total_ms }} ms | <b>Ładowanie:</b> {{ d.server_load_ms|default_if_none:'brak danych' }} ms</p>{% endif %}
+{% if d.prompt_tokens != None %}<p><b>Tokeny wejściowe:</b> {{ d.prompt_tokens }} | <b>Tokeny odpowiedzi:</b> {{ d.output_tokens }}</p>{% endif %}
+{% if d.generation_ms != None %}<p><b>Czas generowania:</b> {{ d.generation_ms }} ms | <b>Prędkość:</b> {{ d.tokens_per_second|default_if_none:'brak danych' }} tokenów/s</p>{% endif %}
+{% if d.prompt_eval_ms != None %}<p><b>Przetwarzanie promptu:</b> {{ d.prompt_eval_ms }} ms | <b>Powód zakończenia:</b> {{ d.done_reason }}</p>{% endif %}
+<h4>Przykładowa odpowiedź modelu</h4>
+<pre>{{ d.response }}</pre>
+{% if d.parameters %}
+<h4>Porównanie ustawień z wartościami wysłanymi do Ollama</h4>
+<p class="note">Wartości pochodzą z rekordu konfiguracji AI w bazie Django, nie ze stałych wpisanych w kodzie.</p>
+<table><thead><tr><th>Parametr</th><th>Zapisano w konfiguracji</th><th>Wysłano do Ollama</th><th>Porównanie</th></tr></thead><tbody>
+{% for param in d.parameters %}<tr><td><code>{{ param.name }}</code></td><td><code>{{ param.saved }}</code></td><td><code>{{ param.sent }}</code></td><td>{% if param.matches %}<span class="ok">ZGODNE</span>{% else %}<span class="fail">NIEZGODNE</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table>
+<p><b>Utrzymanie modelu w RAM (keep_alive):</b> <code>{{ d.keep_alive }}</code></p>
+<p><b>Wynik porównania:</b> {% if d.passed %}<span class="ok">Wszystkie aktywne parametry zostały prawidłowo przekazane do żądania.</span>{% else %}<span class="fail">Występuje niezgodność konfiguracji i żądania.</span>{% endif %}</p>
+{% endif %}
+{% endwith %}
+{% endif %}
+{% if result.embedding_diagnostics %}
+{% with e=result.embedding_diagnostics %}
+<h3>Model embeddingów</h3>
+<p><b>Dostawca:</b> {{ e.provider }} | <b>Model:</b> {{ e.model }}</p>
+<p><b>Wymiary wektora:</b> {{ e.dimensions }} | <b>Czas wykonania:</b> {{ e.wall_ms }} ms</p>
+{% if e.options != None %}<p><b>Opcje lokalnych embeddingów przekazane do Ollama:</b> <code>{{ e.options }}</code></p>{% endif %}
+{% endwith %}
+{% endif %}
+<p class="note">Wartości czasów i prędkości dotyczą jednego testowego zapytania. Nie są stałym benchmarkiem sprzętu. Poprawne wysłanie parametru nie dowodzi, że dany model obsługuje go w oczekiwany sposób.</p>
+{% endif %}
+</div>
+{% endblock %}

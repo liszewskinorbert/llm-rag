@@ -1,0 +1,67 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Local RAG • Django</title>
+<style>body{font-family:system-ui,Arial,sans-serif;background:#f1f5f9;color:#17243b;margin:0}header{background:#17243b;color:white;padding:16px 5%;display:flex;justify-content:space-between}main{max-width:1060px;margin:32px auto;padding:0 20px}.card{background:white;padding:24px;border-radius:14px;box-shadow:0 5px 20px #17243b12;margin-bottom:20px}textarea{width:100%;height:110px;padding:12px;box-sizing:border-box;font:inherit;border:1px solid #cad4e1;border-radius:8px}button{background:#2158bb;color:white;padding:10px 18px;border:0;border-radius:8px;cursor:pointer}input[type=file]{padding:10px 0}small,.muted{color:#64748b}.message{padding:12px;background:#eff6ff;border-radius:8px;margin:12px 0}.answer{white-space:pre-wrap;line-height:1.6;background:#f7fafc;padding:18px;border-radius:8px}.doc{padding:12px 0;border-bottom:1px solid #e6eaf0;display:flex;justify-content:space-between;gap:12px;align-items:center}.bad{color:#b91c1c}.good{color:#047857}details{margin:12px 0}blockquote{border-left:3px solid #94a3b8;padding-left:12px;white-space:pre-wrap}</style></head><body>
+<header><strong>LOCAL RAG — Django + Ollama (CPU)</strong><div>{{ request.user.username }} · <form style="display:inline" action="{% url 'logout' %}" method="post">{% csrf_token %}<button>Wyloguj</button></form></div></header><main><p><a href="{% url 'statistics' %}" style="color:#2158bb;font-weight:600">Statystyki i foldery →</a> · <a href="{% url 'history' %}" style="color:#2158bb;font-weight:600">Archiwum zapytań →</a>{% if request.user.is_staff %} · <a href="{% url 'quality_dashboard' %}" style="color:#2158bb;font-weight:600">Panel jakości →</a>{% endif %}</p>
+{% for message in messages %}<div class="message">{{ message }}</div>{% endfor %}
+<section class="card"><h2>Zadaj pytanie do dokumentów</h2><form method="post" id="ask-form">{% csrf_token %}<input type="hidden" name="action" value="ask"><textarea name="question" maxlength="1500" placeholder="Np. Jakie obowiązki opisuje instrukcja?" required>{{ question|default:'' }}</textarea><p><button type="submit" id="ask-submit">Znajdź i opracuj odpowiedź</button></p></form>
+{% if answer %}<h3>Odpowiedź</h3><div class="answer">{{ answer }}</div>{% if diagnostics %}<details class="diagnostics" open><summary><strong>Diagnostyka RAG</strong></summary><p>Model: <code>{{ diagnostics.model }}</code> · {% if diagnostics.cache_hit %}<strong class="good">CACHE HIT — odpowiedź z pamięci</strong>{% else %}Nowa odpowiedź{% endif %} · Przeszukano: {{ diagnostics.chunk_count }} fragmentów · Wybrano: {{ diagnostics.selected_count }}</p><p>Czas wyszukiwania (łącznie z embeddingiem): {{ diagnostics.search_ms }} ms · generowania: {{ diagnostics.generation_ms }} ms · łącznie: {{ diagnostics.total_ms }} ms</p><p class="muted">Ranking: cosine + BM25 + RRF, następnie lekka ocena trafności. Bez dodatkowego modelu AI.</p></details>{% endif %}{% if diagnostics.query_id %}<p><a href="{% url 'history' %}">Oceń tę odpowiedź w archiwum zapytań →</a></p>{% endif %}<h3>Źródła</h3>{% for s in sources %}<details><summary>[{{ s.number }}] {{ s.filename }} · fragment {{ s.position }} {% if s.page_number %} · strona PDF {{ s.page_number }}{% endif %}{% if s.section_title %} · sekcja {{ s.section_title }}{% endif %} · podobieństwo {{ s.score }} · słowa {{ s.lexical_score }} · BM25 {{ s.bm25|default:"–" }} · ranking {{ s.ranking_score|default:"–" }}</summary><blockquote>{{ s.excerpt }}</blockquote><a href="{% url 'download_document' s.document_id %}" target="_blank" rel="noopener">Otwórz dokument źródłowy</a></details>{% empty %}<p class="muted">Brak dopasowanych fragmentów.</p>{% endfor %}{% endif %}</section>
+  {% include "knowledge/_rag_timing.html" %}
+{% include "knowledge/_rag_quality.html" %}
+{% include "knowledge/_rag_usage.html" %}
+<section class="card"><h2>Dodaj dokument</h2><p class="muted">TXT, MD, DOCX, PDF z warstwą tekstową. Dokument trafia do kolejki. Po przesłaniu kliknij „Indeksuj oczekujące dokumenty”.</p><form action="{% url 'upload' %}" method="post" enctype="multipart/form-data">{% csrf_token %}<input type="file" name="file" accept=".txt,.md,.pdf,.docx" required><button>Prześlij do kolejki</button></form></section>
+<section class="card" id="indexing-panel">
+<h2>Indeksowanie dokumentów</h2>
+<p class="muted">Uruchamia odpowiednik <code>python manage.py process_rag_queue --limit 10</code> dla Twoich dokumentów. Przetwarzanie odbywa się w osobnym procesie, bez oczekiwania na odpowiedź HTTP.</p>
+<p><strong>Oczekujące: {{ pending_count }}</strong> · <strong>Nieudane: {{ failed_count }}</strong></p>
+<form method="post" action="{% url 'start_indexing' %}" id="indexing-form">{% csrf_token %}
+<label style="display:block;margin-bottom:12px"><input type="checkbox" name="retry_failed" id="retry-failed"> Ponów także dokumenty ze statusem <code>failed</code></label>
+<button type="submit" id="indexing-button" {% if index_job and index_job.status == 'queued' or index_job and index_job.status == 'running' %}disabled{% endif %}>Indeksuj oczekujące dokumenty (max 10)</button>
+</form>
+<div id="indexing-status" role="status" aria-live="polite" style="margin-top:12px">
+{% if index_job %}<strong>Ostatnie zadanie:</strong> {{ index_job.get_status_display }} · przetworzono poprawnie {{ index_job.succeeded }} / {{ index_job.total }} · błędy: {{ index_job.failed_count }}
+{% if index_job.output %}<p class="muted">{{ index_job.output|linebreaksbr }}</p>{% endif %}{% endif %}
+</div>
+<small>Jeżeli pliki mają status „failed”, możesz zaznaczyć ponowienie. W razie błędu sprawdź konfigurację dostawcy embeddingów w Django Admin.</small>
+</section>
+<section class="card"><h2>Twoje dokumenty</h2>{% for d in documents %}<div class="doc"><div><strong>{{ d.filename }}</strong><br><small>{{ d.uploaded_at|date:'d.m.Y H:i' }} · <span class="{% if d.status == 'ready' %}good{% else %}bad{% endif %}">{{ d.status }}</span> · {{ d.chunk_count }} fragmentów</small>{% if d.status == "ready" and d.normalized_text %}<br><small><a href="{% url 'preview_document' d.pk %}">Pobierz wersję Markdown</a></small>{% endif %}{% if d.error %}<p class="bad">{{ d.error }}</p>{% endif %}</div><form action="{% url 'delete' d.pk %}" method="post">{% csrf_token %}<button type="submit">Usuń</button></form></div>{% empty %}<p class="muted">Nie masz jeszcze dokumentów.</p>{% endfor %}</section></main><script>
+// Powstrzymuje przypadkowe dwukrotne kliknięcie. Niezależnie od tego
+// baza wymusza unikatowość zapisów historii po kluczu pytania.
+const askForm = document.getElementById('ask-form');
+if (askForm) askForm.addEventListener('submit', function () {
+  const btn = document.getElementById('ask-submit');
+  if (btn) { btn.disabled = true; btn.textContent = 'Opracowywanie odpowiedzi…'; }
+});
+
+// Odczyt stanu z serwera, bez uruchamiania kolejnych zadań.
+const indexForm = document.getElementById('indexing-form');
+if (indexForm) indexForm.addEventListener('submit', function () {
+  const btn = document.getElementById('indexing-button');
+  if (btn) { btn.disabled = true; btn.textContent = 'Uruchamianie indeksowania…'; }
+});
+const indexStatus = document.getElementById('indexing-status');
+const indexButton = document.getElementById('indexing-button');
+let lastIndexStatus = null;
+async function refreshIndexing() {
+  try {
+    const response = await fetch('{% url "indexing_status" %}', {credentials: 'same-origin', cache: 'no-store'});
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.status === 'none') return;
+    if (indexStatus) {
+      const descriptions = {queued: 'Oczekiwanie na start', running: 'Indeksowanie w toku', completed: 'Zakończono', failed: 'Błąd'};
+      // textContent celowo: błędy z plików nie są interpretowane jako HTML.
+      indexStatus.textContent = (descriptions[data.status] || data.status) +
+        ' · poprawnie: ' + data.succeeded + ' / ' + data.total +
+        ' · błędy: ' + data.failed + ' · w kolejce: ' + data.pending +
+        (data.output ? ' · ' + data.output : '');
+    }
+    if (indexButton) indexButton.disabled = data.status === 'queued' || data.status === 'running';
+    if (lastIndexStatus && (lastIndexStatus === 'queued' || lastIndexStatus === 'running') &&
+        (data.status === 'completed' || data.status === 'failed')) {
+      window.location.reload(); // aktualizacja listy dokumentów i fragmentów
+    }
+    lastIndexStatus = data.status;
+  } catch (e) { /* strona zachowuje ręczne odświeżanie */ }
+}
+refreshIndexing();
+setInterval(refreshIndexing, 3000);
+</script></body></html>

@@ -1,0 +1,321 @@
+"""CPU-friendly hybrid ranking for small Django RAG installations (v4.14).
+
+No dependency on Django or a second inference model. Inputs are Chunk-like
+objects with .text, .vector, .position, .document and .document_id.
+"""
+import math
+import re
+import unicodedata
+from collections import Counter
+
+RANKING_VERSION = 'v4.14.3-subject-section-multidoc-1'
+
+
+def tokenize(text):
+    text = unicodedata.normalize('NFKC', str(text)).casefold()
+    return re.findall(r'[^\W_]+(?:[-./][^\W_]+)*', text, flags=re.UNICODE)
+
+
+def cosine(a, b):
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    den = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(x * x for x in b))
+    return sum(x * y for x, y in zip(a, b)) / den if den else 0.0
+
+
+def lexical_score(query, text):
+    q, t = Counter(tokenize(query)), Counter(tokenize(text))
+    return sum(min(v, t[k]) for k, v in q.items()) / sum(q.values()) if q else 0.0
+
+
+def _text(chunk):
+    """Index chunk content and its heading, NOT the filename.
+
+    Attaching filenames to every chunk artificially makes all chunks of a
+    person-specific document appear to match the person's full name.
+    """
+    return ' '.join(filter(None, (getattr(chunk, 'text', ''),
+                                    getattr(chunk, 'section_title', ''))))
+
+
+def _filename(chunk):
+    return getattr(getattr(chunk, 'document', None), 'filename', '')
+
+
+def _person_overview(question):
+    """Detect narrow biography requests, not broad information requests."""
+    q = ' '.join(tokenize(question))
+    return bool(re.match(r'^(kim jest|kim był|kim była|kto to jest)\b', q))
+
+
+def _identifies_person(chunk, question):
+    """The evidence chunk itself must contain a named subject + profile."""
+    tokens = tokenize(question)
+    # Strip introductory words and test the actual given name / surname.
+    names = [t for t in tokens if t not in {'kim', 'jest', 'był', 'była', 'kto', 'to'}]
+    if len(names) < 2:
+        return False
+    words = set(tokenize(_text(chunk)))
+    if not all(name in words for name in names):
+        return False
+    body = _text(chunk).casefold()
+    return any(s in body for s in ('profil zawodowy', 'osoba:', 'życiorys zawodowy',
+                                   'biografia', 'o mnie', 'doświadczenie zawodowe'))
+
+
+# Filename-derived subjects are only used when a question names an individual.
+# Generic HR and HelpDesk documents never qualify as a person-specific CV.
+_SUBJECT_NOISE = {'cv', 'rag', 'uporzadkowany', 'uporzadkowana', 'resume',
+                  'zyciorys', 'profil', 'final', 'nowy', 'wersja'}
+
+
+def _same_name_form(a, b):
+    """Lightweight Polish inflection handling: Edyty/Edyta, Anny/Anna.
+
+    This is NOT a linguistic NER model. Two first+last name tokens must match
+    to avoid filtering documents on one common word.
+    """
+    if a == b:
+        return True
+    if len(a) < 4 or len(b) < 4:
+        return False
+    return a[:min(4, len(a)-1)] == b[:min(4, len(b)-1)]
+
+
+def _subject_tokens(chunk):
+    filename = _filename(chunk)
+    stem = filename.rsplit('.', 1)[0]
+    parts = [t for t in tokenize(stem) if t not in _SUBJECT_NOISE]
+    # File naming convention: CV_First_Last[_additional_metadata].txt
+    # Require explicit CV prefix and two name tokens.
+    if not tokenize(stem) or tokenize(stem)[0] != 'cv' or len(parts) < 2:
+        return ()
+    return tuple(parts[:2])
+
+
+def _named_documents(query, chunks):
+    q = tokenize(query)
+    subjects = {}
+    for i, chunk in enumerate(chunks):
+        subject = _subject_tokens(chunk)
+        if subject and all(any(_same_name_form(part, token) for token in q)
+                           for part in subject):
+            subjects.setdefault(chunk.document_id, []).append(i)
+    return subjects
+
+
+def _topic(query):
+    q = set(tokenize(query))
+    if q & {'wykształcenie', 'wyksztalcenie', 'edukacja', 'studia', 'ukończyła', 'ukończył', 'ukonczyla', 'ukonczyl'}:
+        return 'education'
+    if q & {'doświadczenie', 'doswiadczenie', 'zatrudnienie', 'pracowała', 'pracował', 'pracowala', 'pracowal', 'stanowiska'}:
+        return 'employment'
+    return None
+
+
+def _topic_strength(chunk, topic):
+    if not topic:
+        return 0.0
+    body = unicodedata.normalize('NFKC', _text(chunk)).casefold()
+    if topic == 'education':
+        headings = ('wykształcenie', 'wyksztalcenie', 'edukacja', 'studia')
+        details = ('magister', 'licencjat', 'liceum', 'uczelnia', 'uniwersytet', 'szkoła')
+    else:
+        headings = ('doświadczenie zawodowe', 'doswiadczenie zawodowe', 'historia zatrudnienia')
+        details = ('pracodawca:', 'stanowisko:', 'okres:', 'obowiązki:')
+    if any(h in body for h in headings):
+        return 1.0
+    if sum(t in body for t in details) >= 2:
+        return 0.55
+    return 0.0
+
+
+def _focused_short_question(query, topic):
+    """Only use single-source short-circuit for narrow questions, not lists."""
+    q = ' '.join(tokenize(query))
+    broad = ('porównaj', 'porownaj', 'wymień', 'wymien', 'wszystkie',
+             'opisz szczegółowo', 'porównanie', 'zestaw')
+    return bool(topic == 'education' and not any(w in q for w in broad)
+                and (q.startswith('jakie wykształcenie') or
+                     q.startswith('jaką szkołę') or q.startswith('jaka szkole')))
+
+
+def bm25_scores(query, chunks, k1=1.5, b=0.75):
+    if not chunks:
+        return []
+    q = set(tokenize(query))
+    tokenized = [tokenize(_text(c)) for c in chunks]
+    lengths = [len(t) for t in tokenized]
+    average = max(1.0, sum(lengths) / len(chunks))
+    counts = [Counter(words) for words in tokenized]
+    df = Counter(term for words in counts for term in words)
+    n = len(chunks)
+    scores = []
+    for freq, length in zip(counts, lengths):
+        score = 0.0
+        for term in q:
+            if not freq[term]:
+                continue
+            idf = math.log(1 + (n - df[term] + 0.5) / (df[term] + 0.5))
+            tf = freq[term]
+            score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * length / average))
+        scores.append(score)
+    return scores
+
+
+def identifiers(text):
+    """Detect technical identifiers (E133, XR-120, A1/B2, 192.168.1.1).
+
+    Do not regard names or arbitrary common words as technical identifiers.
+    """
+    raw = re.findall(r'(?<!\w)[\w]+(?:[-./][\w]+)*(?!\w)',
+                     unicodedata.normalize('NFKC', text), flags=re.UNICODE)
+    result = set()
+    for token in raw:
+        if len(token) < 2 or not any(c.isdigit() for c in token):
+            continue
+        if len(token) > 48:
+            continue
+        # Exclude a plain standalone number (often a date/page index), but
+        # retain alphanumeric codes and dotted IP-like addresses.
+        if token.isdigit():
+            continue
+        result.add(token.casefold())
+    return result
+
+
+def _rrf(indices, n, k=60):
+    result = [0.0] * n
+    for order in indices:
+        for rank, ix in enumerate(order, 1):
+            result[ix] += 1.0 / (k + rank)
+    return result
+
+
+def _redundancy(candidate, selected):
+    """Token Jaccard, intentionally not requiring additional embeddings."""
+    a = set(tokenize(candidate.text))
+    if not a or not selected:
+        return 0.0
+    return max((len(a & (b := set(tokenize(c.text)))) / max(1, len(a | b)))
+               for c in selected)
+
+
+def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
+                min_similarity=0.35, *, min_sources=1,
+                relative_cutoff=0.50, context_char_budget=6500):
+    """Return [(cosine, lexical, chunk, detail), ...] in evidence order.
+
+    Candidate pooling is the union of cosine, BM25 and exact-id leaders;
+    exact-id matches may bypass the semantic floor. A coverage/diversity
+    rerank then dynamically chooses between min_sources and top_k sources.
+    """
+    if not chunks or top_k <= 0 or candidate_limit <= 0:
+        return []
+    n = len(chunks)
+    named_docs = _named_documents(query, chunks)
+    comparison = bool(re.search(r'\b(porównaj|porownaj|porównanie|porownanie|zestaw)\b',
+                                ' '.join(tokenize(query))))
+    # With a specific name, exclude unrelated HR/HelpDesk snippets; preserve
+    # all matched CVs for comparisons (never limit to the first person).
+    focused_docs = set(named_docs) if named_docs and (not comparison or len(named_docs) > 1) else set()
+    topic = _topic(query)
+    cos = [cosine(query_vector, c.vector) for c in chunks]
+    lex = [lexical_score(query, _text(c)) for c in chunks]
+    bm25 = bm25_scores(query, chunks)
+    # Filenames are a weak document-level hint, not content for each chunk.
+    filename_match = [lexical_score(query, _filename(c)) for c in chunks]
+    q_ids = identifiers(query)
+    matched_ids = [q_ids & identifiers(_text(c)) for c in chunks]
+    exact = [bool(s) for s in matched_ids]
+    qualified = [i for i in range(n) if (cos[i] >= min_similarity or lex[i] > 0 or exact[i])
+                 and (not focused_docs or chunks[i].document_id in focused_docs)]
+    # Topic-bearing sections are eligible even if their embedding similarity
+    # falls below the usual threshold. This does not bypass owner filtering,
+    # which the caller performs before this function.
+    if focused_docs and topic:
+        qualified = sorted(set(qualified) | {
+            i for i in range(n)
+            if chunks[i].document_id in focused_docs and _topic_strength(chunks[i], topic) >= .9
+        })
+    # A specific requested code must not be answered from a conflicting code
+    # simply because its semantic vector is similar. If exact evidence exists,
+    # require all requested technical identifiers in the candidate passage.
+    if q_ids and any(q_ids.issubset(matched_ids[i]) for i in qualified):
+        qualified = [i for i in qualified if q_ids.issubset(matched_ids[i])]
+    if not qualified:
+        return []
+    sem_order = sorted(qualified, key=lambda i: (-cos[i], i))
+    bm_order = sorted(qualified, key=lambda i: (-bm25[i], i))
+    rrf = _rrf([sem_order, bm_order], n)
+    max_bm = max((bm25[i] for i in qualified), default=0) or 1
+    # Scale each component within its own valid range. Identifiers get a
+    # strong boost only for exact (not fuzzy) matches.
+    score = {}
+    for i in qualified:
+        bm_norm = bm25[i] / max_bm
+        score[i] = (0.32 * max(0.0, cos[i]) + 0.20 * bm_norm +
+                    0.17 * lex[i] + 0.16 * (rrf[i] / (2 / 61)) +
+                    0.15 * (len(matched_ids[i]) / len(q_ids) if q_ids else 0.0) +
+                    0.02 * filename_match[i] +
+                    (0.55 * _topic_strength(chunks[i], topic)
+                     if focused_docs and topic else 0.0))
+    preselect = sorted(qualified, key=lambda i: (-score[i], i))[:candidate_limit]
+    max_score = max(score[i] for i in preselect)
+    # For a short 'Kim jest osoba?' request, a self-contained profile is
+    # sufficient; do not include unrelated career/education pages merely
+    # because they live in the same CV. Other questions remain multi-source.
+    # For narrow school/degree questions, one clearly labeled education
+    # section is enough. Never force one source for multi-person comparisons.
+    if (len(focused_docs) == 1 and _focused_short_question(query, topic)
+            and preselect and _topic_strength(chunks[preselect[0]], topic) >= .9):
+        top_k = min(top_k, 1)
+    if _person_overview(query):
+        leading = preselect[0]
+        if _identifies_person(chunks[leading], query):
+            top_k = min(top_k, 1)
+    chosen = []
+    budget = 0
+    # When a question explicitly references multiple CVs, reserve one strong
+    # result from each so a high-scoring CV cannot monopolize the context.
+    if len(focused_docs) > 1:
+        per_doc = []
+        for doc_id in focused_docs:
+            entries = [i for i in preselect if chunks[i].document_id == doc_id]
+            if entries:
+                per_doc.append(max(entries, key=lambda i: (score[i], -i)))
+        if len(per_doc) <= top_k:
+            for i in sorted(per_doc, key=lambda i: (-score[i], i)):
+                chosen.append(i)
+                preselect.remove(i)
+                budget += len(chunks[i].text)
+    # Include evidence-rich extra passages only when their relevance warrants
+    # it; a default relative floor of 0.50 avoids unrelated second chunks
+    # while callers can lower it for explicitly broad multi-part questions.
+    while preselect and len(chosen) < top_k:
+        def adjusted(i):
+            penalty = _redundancy(chunks[i], [chunks[j] for j in chosen])
+            # Keep relevant adjacent chunks, but penalize near duplicates.
+            return score[i] - 0.19 * max(0.0, penalty - 0.55)
+        idx = max(preselect, key=lambda i: (adjusted(i), -i))
+        preselect.remove(idx)
+        if chosen and score[idx] < max_score * relative_cutoff:
+            break
+        if chosen and _redundancy(chunks[idx], [chunks[j] for j in chosen]) > 0.92:
+            continue
+        length = len(chunks[idx].text)
+        if chosen and budget + length > context_char_budget:
+            continue
+        chosen.append(idx)
+        budget += length
+    # When a relevant chunk exists, always return at least the best one.
+    if not chosen:
+        chosen = [max(qualified, key=lambda i: (score[i], -i))]
+    # min_sources cannot override an evidence quality floor; extra weak
+    # chunks would be misleading and waste tokens.
+    return [(cos[i], lex[i], chunks[i], {
+        'bm25': round(bm25[i], 4),
+        'ranking_score': round(score[i], 4),
+        'exact_identifier': exact[i],
+        'matched_identifiers': sorted(matched_ids[i]),
+    }) for i in chosen]
