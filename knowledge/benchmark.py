@@ -28,7 +28,7 @@ def gaps(doc):
     """Próby odtworzenia faktu z cytatu, bez kopiowania odpowiedzi do pytania."""
     seen = set()
     deferred = []
-    for chunk in doc.chunks.order_by('position').values_list('text', flat=True):
+    for chunk_id, chunk in doc.chunks.order_by('position').values_list('pk', 'text'):
         for line in re.split(r'\n+|(?<=[.!?])\s+', chunk):
             line = ' '.join(line.split()).strip('#* -')
             if len(line) < 30 or contains_potential_secret(line) or '@' in line:
@@ -53,7 +53,7 @@ def gaps(doc):
                     continue
                 seen.add(key)
                 item = dict(q=f'Jakiego wyrazu lub oznaczenia brakuje w cytacie „{mask}”? Podaj dokładną treść luki i przypis [n].',
-                           terms=value, doc=doc.pk, kind='luka')
+                           terms=value, doc=doc.pk, ref_chunk=chunk_id, kind='luka')
                 if first:
                     yield item
                     first = False
@@ -181,7 +181,7 @@ def summary(run):
     def avg(key, scale=1):
         values = [r[key] for r in rows if r.get(key) is not None]
         return round(statistics.mean(values)*scale,1) if values else None
-    return dict(diagnostics=aggregate(rows), n=len(rows), passed=sum(r['ok'] for r in rows), rate=avg('ok',100),
+    return dict(diagnostics=[] if run.config.get('mode') == 'Retrieval' else aggregate(rows), n=len(rows), passed=sum(r['ok'] for r in rows), rate=avg('ok',100),
                 errors=sum(bool(r['error']) for r in rows), coverage=avg('coverage'),
                 present=avg('present',100), tps=avg('tps'), top=avg('top',100), hit=avg('hit',100), cite=avg('cite',100),
                 search=avg('search'), generation=avg('generation'), elapsed=avg('elapsed'),

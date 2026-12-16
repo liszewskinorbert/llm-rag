@@ -234,8 +234,15 @@ def ask_with_diagnostics(user, question, *, bypass_cache=False, detailed=False, 
                                             configured=configured, cloud_consent=cloud_consent is True, evaluation=evaluation)
 
 
+def retrieve_only(user, question):
+    """Run the same ranking and compaction as chat, without entering generation."""
+    with ai_scope(user), local_test_scope():
+        return _ask_with_diagnostics_scoped(
+            user, question, detailed=True, evaluation=True, retrieval_only=True)
+
+
 def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed=False,
-                                 configured=None, cloud_consent=False, evaluation=False):
+                                 configured=None, cloud_consent=False, evaluation=False, retrieval_only=False):
     """Answer with per-stage timings; keep the existing public return contract.
 
     Per-stage timings are returned to the view and logged, NOT saved as new
@@ -314,11 +321,13 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
     }
     selected = []
     sources = []
-    trace = {}
+    trace = {'full_ranking': True} if retrieval_only else {}
     advanced = getattr(settings, "RAG_ADVANCED_ENABLED", True)
     diagnostics['routing'] = route_info
     diagnostics["cache_bypassed"] = bypass_cache
     diagnostics["advanced_version"] = ADVANCED_VERSION if advanced else "legacy"
+    if retrieval_only and not docs:
+        return [], []
     if not docs:
         route_info['reason'] = 'Brak zaindeksowanych źródeł — nie wywołano LLM.'
         result = 'Brak zaindeksowanych dokumentów dla wybranego modelu embeddingowego.'
@@ -349,6 +358,12 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
         if advanced:
             selected = compact(question, selected)
         diagnostics['selected_count'] = len(selected)
+        if retrieval_only:
+            candidates = trace.get('candidates', [])
+            final = [dict(document_id=c.document_id, chunk_id=c.pk) for _, _, c, _ in selected]
+            if scope_token(user) != acl_at_start or not sources_allowed(user, candidates + final):
+                raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
+            return candidates, final
         # Build BOTH displayed source references and LLM context here.
         with timing.measure('context_build'):
             sources = [{

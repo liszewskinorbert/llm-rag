@@ -1,4 +1,4 @@
-# LLM-RAG 4.19.2
+# LLM-RAG 4.19.3
 
 Polskojęzyczna baza wiedzy w Django 5.2. Użytkownik zadaje pytanie, a aplikacja wyszukuje fragmenty dostępnych mu dokumentów i pokazuje je obok odpowiedzi. Lokalny wariant korzysta z Ollama i SQLite. Opcjonalna integracja z OpenAI może przekazywać pytania i kontekst poza komputer.
 
@@ -38,6 +38,31 @@ Dodaj plik TXT z jednym zdaniem „Przegląd serwera odbywa się w środę o 17.
 .\.venv\Scripts\python.exe manage.py test knowledge rag_accounts site_controls
 .\.venv\Scripts\python.exe manage.py rag419 --help
 ```
+
+## 4.19.3 · Jak ocenić samo wyszukiwanie
+
+W panelu [Ewaluacja](http://127.0.0.1:8000/quality/) zaznacz **Tylko wyszukiwanie**, wybierz pytania naturalne i uruchom serię. Alternatywnie użyj terminala z aktywnym środowiskiem Python. Podstaw nazwę swojego aktywnego superadministratora.
+
+```powershell
+python manage.py rag419 --user admin --retrieval-only --limit 20 --preview
+python manage.py rag419 --user admin --retrieval-only --limit 20 --label "Pierwszy pomiar"
+```
+
+Podgląd pokazuje pytania. Właściwy test wymaga gotowych dokumentów i lokalnego modelu embeddingów. Pomija generowanie, historię pytań i cache odpowiedzi. Wyniki pozostają w laboratorium, skąd można pobrać CSV i PDF. Aby powtórzyć serię na tym samym indeksie, użyj przycisku w panelu lub dodaj `--repeat ID` zamiast limitu, zachowując `--retrieval-only`. Opcja `--openai` jest w tym trybie wykluczona.
+
+### Jak czytać wyniki
+
+Każde pytanie ma jeden oznaczony dokument i opcjonalnie jeden oznaczony fragment. Pytania naturalne oraz pytania z lukami dostarczają obu oznaczeń. Tryb ręczny wymaga dokumentu. Pomijane są przypadki bez źródła i oczekiwane odmowy `@brak`. Błędy są liczone osobno i pomijane w średnich trafności.
+
+| Miara | Interpretacja |
+| --- | --- |
+| Recall@1, 5, 10 | Odsetek pytań, dla których wzorzec wystąpił w pierwszych K wynikach. |
+| Precision@1, 5, 10 | Liczba oznaczonych trafień podzielona przez K. Przy jednym wzorcu najwyższy wynik Precision@5 to 0,2. |
+| MRR | Średnia odwrotność pozycji wzorca w pełnym rankingu zakwalifikowanych kandydatów. Brak trafienia daje zero. |
+| Context Recall | Odsetek wzorców obecnych po selekcji i skróceniu kontekstu, mierzony po identyfikatorach. |
+| Czas | Pomiar w ms obejmuje wyszukanie i ocenę pojedynczej próby. |
+
+Dokumenty są liczone według pierwszego wystąpienia. Wysoki Recall@10 i niski Context Recall dla fragmentów sugerują utratę źródła przy wyborze kontekstu. Sprawdź identyfikatory w szczegółach próby. Inny fragment z równoważną treścią nie jest uznawany za oznaczone trafienie. Porównanie regresji sprawdza obecność wzorcowego fragmentu w końcowym kontekście, a gdy go nie oznaczono, obecność dokumentu.
 
 ## Dane lokalne
 

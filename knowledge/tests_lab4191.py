@@ -11,9 +11,7 @@ from .labjobs import work
 from site_controls.models import SiteDisplay
 
 
-@override_settings(OLLAMA_EMBED_MODEL='lab-local',RAG_ADVANCED_ENABLED=True,
-                   RAG_ADVANCED_RETRY=False,RAG_ADVANCED_VECTOR_VARIANTS=False)
-class Test4191(TestCase):
+class LabFixture(TestCase):
     def setUp(self):
         self.user=get_user_model().objects.create_superuser(username='tester-local')
         SiteDisplay.objects.update(quality_lab=True)
@@ -28,6 +26,11 @@ class Test4191(TestCase):
             'prompt_eval_count':110,'prompt_eval_duration':120000000,'done_reason':'stop'}))
         self.api=self.enterContext(patch('knowledge.rag.routing.openai_answer'))
 
+
+
+@override_settings(OLLAMA_EMBED_MODEL="lab-local", RAG_ADVANCED_ENABLED=True,
+                   RAG_ADVANCED_RETRY=False, RAG_ADVANCED_VECTOR_VARIANTS=False)
+class Test4191(LabFixture):
     def start(self):
         response=self.client.post('/quality/',{'action':'start','limit':'5','openai':'1'})
         self.assertEqual(response.status_code,302)
@@ -118,3 +121,60 @@ class Test4191(TestCase):
         SiteDisplay.objects.update(quality_lab=False)
         self.assertEqual(self.client.post('/quality/',{'action':'start'}).status_code,404)
         self.spawn.assert_not_called()
+
+
+@override_settings(OLLAMA_EMBED_MODEL='lab-local', RAG_ADVANCED_ENABLED=True,
+                   RAG_ADVANCED_VECTOR_VARIANTS=False)
+class RetrievalTests(LabFixture):
+
+    def test_cli(self):
+        from django.core.management.base import CommandError
+        with self.assertRaises(CommandError):
+            call_command('rag419', '--user', self.user.username, '--retrieval-only', '--openai')
+        out = StringIO()
+        call_command('rag419', '--user', self.user.username, '--retrieval-only', stdout=out)
+        run = BenchmarkRun.objects.latest('pk')
+        self.assertIn('Recall@1/5/10', out.getvalue())
+        self.assertEqual(run.rows[0]['chunk_rank'], 1)
+        self.assertEqual(run.rows[0]['doc_context'], 1)
+        self.assertEqual(run.state, 'done')
+        self.assertFalse(QueryLog.objects.exists())
+        self.assertFalse(AnswerCache.objects.exists())
+        with self.assertRaises(CommandError):
+            call_command('rag419', '--user', self.user.username, '--repeat', str(run.pk))
+        self.ollama.assert_not_called()
+        self.api.assert_not_called()
+
+    def test_panel_worker_exports(self):
+        self.client.post('/quality/', {'action':'start', 'limit':'5', 'retrieval':'1'})
+        run = BenchmarkRun.objects.latest('pk')
+        work(run.pk)
+        run.refresh_from_db()
+        self.assertEqual(run.state, 'done')
+        self.assertEqual(run.rows[0]['chunk_ids'], [self.chunk.pk])
+        url = f'/quality/?run={run.pk}'
+        self.assertContains(self.client.get(url), 'Context Recall')
+        self.assertContains(self.client.get(url + '&export=csv'), 'chunk_r10')
+        self.client.post(url, {'action':'repeat'})
+        rerun = BenchmarkRun.objects.latest('pk')
+        self.assertEqual(rerun.baseline, run.pk)
+        self.assertEqual(rerun.config['mode'], 'Retrieval')
+        self.ollama.assert_not_called()
+        self.api.assert_not_called()
+
+    def test_pdf(self):
+        from importlib.util import find_spec
+        if not find_spec('reportlab'):
+            self.skipTest('Brak opcjonalnego ReportLab')
+        call_command('rag419', '--user', self.user.username, '--retrieval-only', stdout=StringIO())
+        response = self.client.get('/quality/?export=pdf')
+        self.assertTrue(response.content.startswith(b'%PDF'))
+
+    def test_revoked_scope(self):
+        from django.core.exceptions import PermissionDenied
+        from .rag import retrieve_only
+        with patch('knowledge.rag.sources_allowed', return_value=False):
+            with self.assertRaises(PermissionDenied):
+                retrieve_only(self.user, 'Kto odpowiada za dokumentację?')
+        self.ollama.assert_not_called()
+        self.api.assert_not_called()

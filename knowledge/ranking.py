@@ -314,7 +314,12 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
                   if advanced and not focused_docs and not q_ids and scope == 'simple' else 0.0 for i in qualified}
     for i in qualified:
         score[i] += 0.38 * boosts[i] + 0.12 * inflection[i]
-    if trace is not None:
+    if trace is not None and trace.get('full_ranking'):
+        trace['candidates'] = [
+            dict(document_id=chunks[i].document_id, chunk_id=chunks[i].pk)
+            for i in sorted(qualified, key=lambda i: (-score[i], i))
+        ]
+    elif trace is not None:
         trace['candidates'] = [dict(chunk_id=getattr(chunks[i], 'pk', None),
             document_id=chunks[i].document_id, section=getattr(chunks[i], 'section_title', ''),
             cosine=round(cos[i], 4), variant_cosine=round(variant_cos[i],4), bm25=round(bm25[i],4), base=round(base_score[i],4),

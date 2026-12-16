@@ -2,13 +2,16 @@
 .lab419{--ink:#163350;--teal:#08776e}.lab419 .strap{letter-spacing:.13em;font-weight:700;color:var(--teal);font-size:12px}.lab419 code{overflow-wrap:anywhere}.lab419 h2{margin:.5em 0}.lab419 meter{width:100%;height:20px;accent-color:var(--teal)}.lab419 .bar{display:grid;grid-template-columns: minmax(100px,1fr) 2fr 72px;gap:12px;align-items:center;margin:.45em 0}.lab419 details{padding:10px 0;border-bottom:1px solid #aac3ce}.lab419 summary{cursor:pointer;line-height:1.55}.lab419 .bad{color:#ae3e24}.lab419 .ok{color:var(--teal)}.lab419 pre{white-space:pre-wrap;overflow-wrap:anywhere}.lab419 .actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.lab419 button{cursor:pointer}.lab419 .metric{overflow-wrap:anywhere}
 </style>
 <section class="lab419">
-<div class="strap">RAG 4.19.2 / EWALUACJA</div>
+<div class="strap">RAG 4.19.3 / EWALUACJA</div>
 <h2>Serie kontrolne</h2>
 {% include "knowledge/_series4191.html" %}
 {% if run419 %}
 <form class="actions" method="get"><select aria-label="Historia serii" name="run">{% for r in history419 %}<option value="{{ r.pk }}" {% if r.pk == run419.pk %}selected{% endif %}>#{{ r.pk }} · {{ r.started|date:"d.m.Y H:i" }} · {{ r.label }} · {{ r.config.mode }} · {{ r.state }}</option>{% endfor %}</select><button>Pokaż serię</button>
 <a href="?run={{ run419.pk }}&amp;export=csv">Pobierz CSV</a><a href="?run={{ run419.pk }}&amp;export=pdf">Pobierz PDF</a></form>
 <h2>#{{ run419.pk }} · {{ run419.label }}</h2>
+{% if run419.config.mode == "Retrieval" %}
+{% include "knowledge/_retrieval419.html" %}
+{% else %}
 <p>{{ stats419.models|default:"Brak wywołania modelu" }} · {{ run419.config.embedding }} · {% if run419.state == 'done' %}ukończono{% elif run419.state == 'stopped' %}przerwano{% else %}w toku lub bez sygnału zakończenia{% endif %}</p>
 <div class="metrics">
 <div class="metric"><b>{{ stats419.n }}/{{ run419.cases|length }}</b>Wykonane próby</div>
@@ -37,5 +40,6 @@
 <p>Brakujące frazy — {{ r.missing|join:", "|default:"brak" }}. Frazy poza cytowanymi fragmentami — {{ r.unsupported|join:", "|default:"brak" }}. {% if r.bad_order %}Sprawdź kolejność kroków.{% endif %} Liczby i kody spoza kontekstu — {{ r.numbers|join:", "|default:"brak" }}. Przypisy — {{ r.cite|yesno:"OK,sprawdź,—" }}. {% if r.negation %}Możliwe zaprzeczenie.{% endif %} {{ r.warnings|join:" " }}</p>
 {% if not web419 and run419.state != 'running' and not r.error %}<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<input type="hidden" name="row" value="{{ forloop.counter0 }}">Czy odpowiedź jest poprawna merytorycznie? <button name="verdict" value="tak">Tak</button> <button name="verdict" value="nie">Nie</button> <button name="verdict" value="">Cofnij ocenę</button></form>{% endif %}
 </details>{% endfor %}
+{% endif %}
 {% endif %}
 </section>

@@ -1,0 +1,20 @@
+<h3>Wyszukiwanie bez generowania odpowiedzi</h3>
+<p>{{ run419.config.embedding }} · {{ run419.state }} · wykonano {{ stats419.n }}/{{ run419.cases|length }} · błędy {{ stats419.errors }} · średni czas {{ stats419.elapsed|default_if_none:"—" }} ms</p>
+<div style="overflow:auto">
+<table>
+<thead><tr><th>Źródła</th><th>Próby</th><th>Recall@1 / 5 / 10</th><th>Precision@1 / 5 / 10</th><th>MRR</th><th>Context Recall</th></tr></thead>
+<tbody>{% for m in retrieval419 %}
+<tr><th>{{ m.title }}</th><td>{{ m.n }}</td><td>{{ m.r1 }} / {{ m.r5 }} / {{ m.r10 }}</td>
+<td>{{ m.p1 }} / {{ m.p5 }} / {{ m.p10 }}</td><td>{{ m.rr }}</td><td>{{ m.context }}</td></tr>
+{% empty %}<tr><td colspan="6">Brak pomiarów.</td></tr>{% endfor %}</tbody></table>
+</div>
+<p>Wartości od 0 do 1. Pomijamy błędy i brakujące oznaczenia. MRR mierzy pozycję źródła przed skróceniem kontekstu. Context Recall pokazuje, jak często źródło pozostało po selekcji.</p>
+{% if diff419 %}<p>Zmiany trafień w kontekście względem #{{ diff419.base }} · regresje {{ diff419.lost|length }} · poprawy {{ diff419.gained|length }}</p>{% endif %}
+{% if run419.state == 'done' %}<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<button name="action" value="repeat">Powtórz wyszukiwanie</button></form>{% endif %}
+{% for r in run419.rows %}
+<details><summary>{{ forloop.counter }} · {{ r.q }} · {{ r.elapsed }} ms · {% if r.error %}Błąd {{ r.error }}{% elif r.ok %}Trafienie{% else %}Poza kontekstem{% endif %}</summary>
+{% if not r.error %}
+<p>Dokument #{{ r.doc }} · pozycja {{ r.doc_rank|default:"—" }}. Fragment {{ r.ref_chunk|default:"bez wzorca" }} · pozycja {{ r.chunk_rank|default:"—" }}.</p>
+<p>Dokumenty TOP 10 · {{ r.doc_ids|join:", "|default:"—" }}<br>Fragmenty TOP 10 · {{ r.chunk_ids|join:", "|default:"—" }}<br>Fragmenty w kontekście · {{ r.context_ids|join:", "|default:"—" }}</p>
+{% endif %}</details>
+{% endfor %}

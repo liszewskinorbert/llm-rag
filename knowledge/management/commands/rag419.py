@@ -1,3 +1,4 @@
+from knowledge.retrieval419 import MODE, eligible, execute_search, lines
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from knowledge.benchmark import (BenchmarkRun, canonical_hash, snapshot, generate, manual,
@@ -5,7 +6,7 @@ from knowledge.benchmark import (BenchmarkRun, canonical_hash, snapshot, generat
 
 
 class Command(BaseCommand):
-    help = 'Testy RAG 4.19.2. Domyślnie lokalnie, poza historią pytań.'
+    help = 'Testy RAG 4.19.3. Domyślnie lokalnie, poza historią pytań.'
 
     def add_arguments(self, parser):
         parser.add_argument('--user', required=True)
@@ -15,8 +16,10 @@ class Command(BaseCommand):
         mode.add_argument('--manual',action='store_true')
         mode.add_argument('--repeat',type=int)
         mode.add_argument('--demo',action='store_true')
-        parser.add_argument('--label',default='4.19.2')
+        parser.add_argument('--label',default='4.19.3')
         parser.add_argument('--preview',action='store_true')
+        parser.add_argument('--retrieval-only', action='store_true',
+                            help='Tylko lokalne embeddingi i ranking, bez generowania odpowiedzi.')
         parser.add_argument('--openai',action='store_true')
         parser.add_argument('--fail-on-regression',action='store_true')
 
@@ -27,6 +30,9 @@ class Command(BaseCommand):
             if not user:
                 raise CommandError('Wymagany aktywny superadministrator.')
             return user
+        retrieval = opt['retrieval_only']
+        if retrieval and opt['openai']:
+            raise CommandError('Tryb wyszukiwania wyklucza OpenAI.')
         user = account()
         limit = opt['limit'] if opt['limit'] is not None else (200 if opt['demo'] or opt['manual'] or opt['gaps'] else 20)
         if not 1 <= limit <= 200:
@@ -39,6 +45,8 @@ class Command(BaseCommand):
             base = BenchmarkRun.objects.filter(owner=user,pk=opt['repeat'],state='done').first()
             if not base or base.corpus != corpus:
                 raise CommandError('Brak ukończonej serii lub zmienił się indeks. Utwórz nową serię.')
+            if (base.config.get('mode') == MODE) != retrieval:
+                raise CommandError('Powtórka wymaga tego samego trybu --retrieval-only co seria bazowa.')
             cases = base.cases
         elif opt['manual']:
             cases = manual(user,limit)
@@ -50,12 +58,18 @@ class Command(BaseCommand):
         else:
             from knowledge.natural419 import natural
             cases = natural(docs,limit)
+        if retrieval:
+            usable = [case for case in cases if eligible(case)]
+            if len(usable) < len(cases):
+                self.stdout.write(f'Pominięto {len(cases)-len(usable)} przypadków bez źródła lub z @brak.')
+            cases = usable
         if not cases:
             raise CommandError('Brak przypadków. Dodaj pytania ręczne lub sprawdź dokumenty.')
         allowed = set(docs.values_list('pk',flat=True))
         if any(c['doc'] and c['doc'] not in allowed for c in cases):
             raise CommandError('Oczekiwane źródło nie jest gotowe.')
-        self.stdout.write(f"Liczba pytań: {len(cases)}. Model lokalny: {config['model']}")
+        model = config['embedding'] if retrieval else config['model']
+        self.stdout.write(f"Liczba pytań: {len(cases)}. Model lokalny: {model}")
         if opt['preview']:
             for i,c in enumerate(cases,1):
                 self.stdout.write(f"{i}. {c['q']} → {c['terms']} (dok. {c['doc']})")
@@ -64,9 +78,9 @@ class Command(BaseCommand):
             return
         if opt['fail_on_regression'] and not base:
             raise CommandError('Wskaż serię odniesienia przez --repeat ID.')
-        config.update(version='4.19.2',mode='OpenAI' if opt['openai'] else 'Ollama')
+        config.update(version='4.19.3',mode=MODE if retrieval else 'OpenAI' if opt['openai'] else 'Ollama')
         run = BenchmarkRun.objects.create(owner=user,label=opt['label'][:80],cases=cases,
-            suite=canonical_hash(cases),corpus=corpus,config=config)
+            suite=canonical_hash([MODE, cases] if retrieval else cases),corpus=corpus,config=config)
         base = base or previous(run)
         run.baseline = base.pk if base else None
         self.stdout.write(f'Seria #{run.pk}')
@@ -80,13 +94,13 @@ class Command(BaseCommand):
                 _, version, current = snapshot(user)
                 if version != corpus or any(config[k]!=v for k,v in current.items()):
                     raise CommandError('Zmiana indeksu lub konfiguracji. Przerwano.')
-                row = execute(user,c,opt['openai'])
+                row = execute_search(user,c) if retrieval else execute(user,c,opt['openai'])
                 run.rows.append(row)
                 if i%5==0:
                     run.save(update_fields=['rows','baseline'])
                 self.stdout.write(f"{i}/{len(cases)} {row['provider']} {row['elapsed']} ms " +
                                   (row['error'] or ('OK' if row['ok'] else 'do oceny')) +
-                                  (' | ' + ', '.join(d['code'] for d in row['diagnostics4192']) if row['diagnostics4192'] else ''))
+                                  (' | ' + ', '.join(d['code'] for d in row['diagnostics4192']) if row.get('diagnostics4192') else ''))
                 if i>=3 and all(r['error'] for r in run.rows[-3:]):
                     raise CommandError('Trzy kolejne błędy. Sprawdź model, serwer i polityki.')
             if snapshot(account())[1] != corpus:
@@ -98,6 +112,10 @@ class Command(BaseCommand):
             run.save(update_fields=['rows','state','baseline'])
         stats = summary(run)
         self.stdout.write(f"Seria #{run.pk}, zaliczone {stats['passed']}/{len(cases)}, błędy {stats['errors']}.")
+        if retrieval:
+            self.stdout.write(f"Średni czas {stats['elapsed']} ms")
+            for line in lines(run.rows):
+                self.stdout.write(line)
         diff = compare(run,base)
         if diff:
             self.stdout.write(f"Porównanie z #{base.pk}. Regresje {diff['lost']}, poprawy {diff['gained']}")

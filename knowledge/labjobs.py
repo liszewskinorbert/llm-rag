@@ -13,6 +13,7 @@ from django.shortcuts import redirect
 from site_controls.models import SiteDisplay
 from .benchmark import BenchmarkRun, canonical_hash, snapshot, previous, generate, manual, execute
 from .natural419 import natural
+from .retrieval419 import MODE, eligible, execute_search
 
 ACTIVE = ('queued','web','stopping')
 STALE = 1200
@@ -32,12 +33,15 @@ def start(request, runs, base=None):
         messages.error(request,'Brak gotowych dokumentów dla modelu embeddingów.')
         return redirect(request.path)
     cases = base.cases if base else builders[kind](request.user if kind=='manual' else docs,int(limit))
+    retrieval = base.config.get('mode') == MODE if base else request.POST.get('retrieval') == '1'
+    if retrieval:
+        cases = [case for case in cases if eligible(case)]
     allowed = set(docs.values_list('pk',flat=True))
     if not cases or any(c['doc'] and c['doc'] not in allowed for c in cases):
         messages.error(request,'Brak odpowiednich wzorców lub źródeł. Sprawdź indeks albo dodaj pytania ręczne.')
         return redirect(request.path)
-    cfg.update(mode='Ollama',version='4.19.2',heartbeat=time.time())
-    label = request.POST.get('label','').strip()[:80] or ('Powtórka #'+str(base.pk) if base else '4.19.2 · '+cases[0]['kind'])
+    cfg.update(mode=MODE if retrieval else 'Ollama',version='4.19.3',heartbeat=time.time())
+    label = request.POST.get('label','').strip()[:80] or ('Powtórka #'+str(base.pk) if base else '4.19.3 · '+cases[0]['kind'])
     with transaction.atomic():
         # Pierwszy zapis serializuje równoległe kliknięcia w SQLite i PostgreSQL.
         if not SiteDisplay.objects.filter(pk=1,quality_lab=True).update(quality_lab=F('quality_lab')):
@@ -49,7 +53,7 @@ def start(request, runs, base=None):
         if active:
             runs.filter(pk=active.pk).update(state='stopped')
         run=BenchmarkRun.objects.create(owner=request.user,config=cfg,state='queued',label=label,
-            corpus=corpus,cases=cases,suite=canonical_hash(cases))
+            corpus=corpus,cases=cases,suite=canonical_hash([MODE, cases] if retrieval else cases))
         base=base or previous(run)
         if base:
             run.baseline=base.pk
@@ -88,7 +92,7 @@ def control(request,runs,run):
 
 def work(pk):
     qs=BenchmarkRun.objects.filter(pk=pk)
-    if not qs.filter(state='queued',config__mode='Ollama').update(state='web'):
+    if not qs.filter(state='queued',config__mode__in=['Ollama', MODE]).update(state='web'):
         return
     run=qs.get()
     final='stopped'
@@ -105,7 +109,7 @@ def work(pk):
             if version!=run.corpus or any(run.config[k]!=v for k,v in current.items()):
                 run.config['notice']='Zmiana konfiguracji lub indeksu.'
                 return
-            row=execute(user,case,cloud=False)
+            row = execute_search(user, case) if run.config['mode'] == MODE else execute(user,case,cloud=False)
             run.rows.append(row)
             run.config['heartbeat']=time.time()
             if not qs.filter(state__in=('web','stopping')).update(rows=run.rows,config=run.config):

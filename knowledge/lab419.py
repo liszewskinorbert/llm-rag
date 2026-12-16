@@ -1,4 +1,5 @@
 import csv
+from .retrieval419 import MODE, report, lines, COLUMNS
 from io import BytesIO
 from pathlib import Path
 from django.http import HttpResponse, Http404
@@ -36,6 +37,9 @@ def lab(request):
     if request.GET.get('export')=='pdf':
         return export_pdf(run)
     stats = summary(run)
+    if run.config.get('mode') == MODE:
+        return dict(context, run419=run, stats419=stats, retrieval419=report(run.rows),
+                    diff419=compare(run, base) if run.state == 'done' else None)
     for row in run.rows:
         row['diagnostics4192'] = diagnostics(row)
     diff = compare(run,base) if run.state=='done' else None
@@ -55,11 +59,17 @@ def export_csv(run):
     result.write('\ufeff')
     w = csv.writer(result,delimiter=';')
     fields = 'kind q terms doc evidence ref_chunk ref_file ref_page intent reason present count before prompt_tokens output_tokens tps prompt_ms answer provider model ok hit top cite coverage missing unsupported bad_order numbers negation search generation elapsed error human sources warnings'.split()
-    w.writerow(['seria','wersja']+fields+['diagnostic_codes','diagnostic_details'])
+    retrieval = run.config.get('mode') == MODE
+    if retrieval:
+        fields = ['q', 'doc', 'ref_chunk', 'elapsed', 'error', 'doc_ids', 'chunk_ids', 'context_ids'] + COLUMNS
+    w.writerow(['seria','wersja']+fields+([] if retrieval else ['diagnostic_codes','diagnostic_details']))
     def safe(value):
         s = '' if value is None else str(value)
         return "'"+s if s.lstrip().startswith(('=','+','-','@')) else s
     for r in run.rows:
+        if retrieval:
+            w.writerow([run.pk, safe(run.label)] + [safe(r.get(k)) for k in fields])
+            continue
         w.writerow([run.pk,safe(run.label)]+[safe(r.get(k)) for k in fields]+[safe(', '.join(d['code'] for d in diagnostics(r))), safe(' | '.join(d['code']+' '+d['label'] for d in diagnostics(r)))])
     return result
 
@@ -87,7 +97,7 @@ def export_pdf(run):
         c.rect(0,770,595,72,fill=1,stroke=0)
         c.setFillColorRGB(1,1,1)
         c.setFont('Rag419',14)
-        c.drawString(35,796,f'RAG 4.19.2   /   Seria #{run.pk}   /   {run.started:%Y-%m-%d}')
+        c.drawString(35,796,f'RAG 4.19.3   /   Seria #{run.pk}   /   {run.started:%Y-%m-%d}')
         c.setFont('Rag419',9)
         c.drawRightString(560,796,str(c.getPageNumber()))
         return 746
@@ -108,7 +118,12 @@ def export_pdf(run):
     s=summary(run)
     line(f"{run.label} / {run.state} / {run.config['mode']} / {s['models']}",True)
     line(f"Próby {s['n']} z {len(run.cases)}   |   Zaliczone {s['passed']}   |   Błędy {s['errors']}")
-    line(f"Pokrycie fraz {s['coverage']}%   |   Przypisy {s['cite']}%   |   Średni czas {s['elapsed']} ms")
+    if run.config.get('mode') == MODE:
+        line(f"Średni czas {s['elapsed']} ms")
+        for value in lines(run.rows):
+            line(value)
+    else:
+        line(f"Pokrycie fraz {s['coverage']}%   |   Przypisy {s['cite']}%   |   Średni czas {s['elapsed']} ms")
     line('Automatyczne sygnały wymagają weryfikacji merytorycznej.')
     for d in s['diagnostics']:
         line(f"{d['code']} | {d['label']} | {d['count']} | {d['recommendation']}")
@@ -118,6 +133,10 @@ def export_pdf(run):
             y=page()
         y-=10
         line(f"{i}. {r['q']}", True)
+        if run.config.get('mode') == MODE:
+            line(f"Dokument #{r['doc']} | fragment {r.get('ref_chunk')} | czas {r['elapsed']} ms")
+            line(r['error'] or f"Pozycje {r['doc_rank']} / {r.get('chunk_rank')} | kontekst {r['context_ids']}")
+            continue
         line('Wzorzec: '+r['terms']+'   |   Ocena człowieka: '+(r.get('human') or 'brak'))
         line(f"Test: {'OK' if r['ok'] else 'do oceny'}   |   {r['elapsed']} ms   |   {r['model']}")
         if r.get('reason'):
