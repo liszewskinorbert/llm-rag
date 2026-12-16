@@ -1,3 +1,5 @@
+from django.contrib.auth.models import Group
+from .department_acl import scope_token
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -17,12 +19,18 @@ class ChunkingTests(TestCase):
         self.assertAlmostEqual(cosine([1, 0], [1, 0]), 1)
         self.assertEqual(cosine([1, 0], [0, 1]), 0)
 
+def join_it(user):
+    group, _ = Group.objects.get_or_create(name='IT')
+    user.groups.add(group)
+    return group
+
+
 class IsolationTests(TestCase):
     def setUp(self):
         User = get_user_model()
         self.a = User.objects.create_user('a', password='test123!xyz')
         self.b = User.objects.create_user('b', password='test123!xyz')
-        self.doc = Document.objects.create(owner=self.a, filename='sekret.txt', file='documents/sekret.txt', status='ready', embedding_model='test-model', chunk_count=1)
+        self.doc = Document.objects.create(owner=self.a, department=join_it(self.a), filename='sekret.txt', file='documents/sekret.txt', status='ready', embedding_model='test-model', chunk_count=1)
         Chunk.objects.create(document=self.doc, position=0, text='Poufna informacja', vector=[1.0, 0.0])
     @override_settings(OLLAMA_EMBED_MODEL='test-model')
     @patch('knowledge.rag.embeddings', return_value=[[1.0, 0.0]])
@@ -49,7 +57,7 @@ class HybridTests(TestCase):
     def test_selection_by_keywords(self):
         User = get_user_model()
         user = User.objects.create_user('tester', password='test123!xyz')
-        doc = Document.objects.create(owner=user, filename='x.txt', file='documents/x.txt', status='ready', embedding_model='test-model')
+        doc = Document.objects.create(owner=user, department=join_it(user), filename='x.txt', file='documents/x.txt', status='ready', embedding_model='test-model')
         Chunk.objects.create(document=doc, position=0, text='Numer urządzenia XR-120', vector=[0, 1])
         with override_settings(OLLAMA_EMBED_MODEL='test-model', RAG_MIN_SIMILARITY=0.9):
             with patch('knowledge.rag.embeddings', return_value=[[1, 0]]):
@@ -63,7 +71,7 @@ class HybridTests(TestCase):
         User = get_user_model()
         owner = User.objects.create_user('first', password='test123!xyz')
         outsider = User.objects.create_user('second', password='test123!xyz')
-        doc = Document.objects.create(owner=owner, filename='x.txt', file='documents/x.txt', status='ready')
+        doc = Document.objects.create(owner=owner, department=join_it(owner), filename='x.txt', file='documents/x.txt', status='ready')
         self.client.force_login(outsider)
         self.assertEqual(self.client.get(f'/document/{doc.pk}/').status_code, 404)
 
@@ -73,7 +81,7 @@ class BusinessFeatureTests(TestCase):
         self.User = get_user_model()
         self.a = self.User.objects.create_user('test_a', password='SuperTest123!')
         self.b = self.User.objects.create_user('test_b', password='SuperTest123!')
-        self.doc = Document.objects.create(owner=self.a, filename='doc.txt', file='documents/doc.txt', status='ready', embedding_model='test-model', index_revision=1)
+        self.doc = Document.objects.create(owner=self.a, department=join_it(self.a), filename='doc.txt', file='documents/doc.txt', status='ready', embedding_model='test-model', index_revision=1)
         Chunk.objects.create(document=self.doc, position=0, text='Królik uprawia marchewkę.', vector=[1.0, 0.0])
 
     @override_settings(OLLAMA_EMBED_MODEL='test-model', OLLAMA_CHAT_MODEL='qwen2.5:1.5b')
@@ -96,7 +104,7 @@ class BusinessFeatureTests(TestCase):
 
     def test_stats_private_and_feedback_owner(self):
         from .models import QueryLog
-        log = QueryLog.objects.create(owner=self.a, question='Tajne', answer='Odpowiedz', model_name='test')
+        log = QueryLog.objects.create(owner=self.a, acl_scope=scope_token(self.a), question='Tajne', answer='Odpowiedz', model_name='test')
         self.client.force_login(self.b)
         self.assertNotContains(self.client.get('/stats/'), 'Tajne')
         self.assertEqual(self.client.post(f'/feedback/{log.pk}/', {'feedback': 'good'}).status_code, 404)
@@ -121,7 +129,7 @@ class FeedbackAndSyncTests(TestCase):
         from .models import QueryLog
         self.user = get_user_model().objects.create_user('owner_v31', password='ValidPassword123!')
         self.other = get_user_model().objects.create_user('other_v31', password='ValidPassword123!')
-        self.entry = QueryLog.objects.create(owner=self.user, question='Pytanie?', answer='Tak', model_name='test')
+        self.entry = QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question='Pytanie?', answer='Tak', model_name='test')
 
     def test_feedback_once_no_note_required(self):
         self.client.force_login(self.user)
@@ -140,30 +148,34 @@ class FeedbackAndSyncTests(TestCase):
         self.client.force_login(self.other)
         self.assertEqual(self.client.post(f'/feedback/{self.entry.pk}/', {'feedback': 'bad'}).status_code, 404)
 
-    def test_sync_button_indexes_local_txt(self):
+    def test_sync_button_stages_local_txt_for_review(self):
         from .models import FolderSource, Document
         from tempfile import TemporaryDirectory
         from pathlib import Path
         with TemporaryDirectory() as root:
-            src = Path(root) / 'instrukcje'
-            src.mkdir()
+            self.user.is_superuser = True
+            self.user.save()
+            src = Path(root) / 'it' / 'instrukcje'
+            src.mkdir(parents=True)
             (src / 'test.txt').write_text('Informacja do indeksowania.', encoding='utf-8')
             with TemporaryDirectory() as media:
                 with override_settings(RAG_SYNC_ROOT=root, MEDIA_ROOT=media, OLLAMA_EMBED_MODEL='test-model'):
-                    folder = FolderSource.objects.create(owner=self.user, relative_path='instrukcje')
+                    folder = FolderSource.objects.create(owner=self.user, department=join_it(self.user), relative_path='instrukcje')
                     self.client.force_login(self.user)
                     with patch('knowledge.rag.embeddings', return_value=[[0.1, 0.9]]):
                         response = self.client.post(f'/folders/{folder.pk}/sync/')
                     self.assertEqual(response.status_code, 302)
-                    self.assertTrue(Document.objects.filter(source_folder=folder, status='pending').exists())
+                    self.assertTrue(Document.objects.filter(source_folder=folder, status='review', department=folder.department).exists())
                     folder.refresh_from_db()
                     self.assertIsNotNone(folder.last_sync)
 
-    def test_sync_button_owner_only_and_post_only(self):
+    def test_sync_button_admin_and_post_only(self):
         from .models import FolderSource
-        folder = FolderSource.objects.create(owner=self.user, relative_path='instrukcje')
+        folder = FolderSource.objects.create(owner=self.user, department=join_it(self.user), relative_path='instrukcje')
         self.client.force_login(self.other)
-        self.assertEqual(self.client.post(f'/folders/{folder.pk}/sync/').status_code, 404)
+        self.assertEqual(self.client.post(f'/folders/{folder.pk}/sync/').status_code, 403)
+        self.user.is_superuser = True
+        self.user.save()
         self.client.force_login(self.user)
         self.assertEqual(self.client.get(f'/folders/{folder.pk}/sync/').status_code, 405)
 
@@ -227,8 +239,15 @@ class StructuredIngestionTests(TestCase):
         with TemporaryDirectory() as media:
             with override_settings(MEDIA_ROOT=media, OLLAMA_EMBED_MODEL='test-model'):
                 owner = get_user_model().objects.create_user('v4_owner', password='testPassword123!')
-                doc = Document.objects.create(owner=owner, filename='instrukcja.txt', status='pending')
+                doc = Document.objects.create(owner=owner, department=join_it(owner), filename='instrukcja.txt', status='pending')
                 doc.file.save('instrukcja.txt', ContentFile('Przycisk XR-120 jest czerwony.'.encode('utf-8')))
+                from .knowledge_review import digest, file_hash
+                from .models import KnowledgeReview
+                text = 'Przycisk XR-120 jest czerwony.'
+                h = digest(text)
+                KnowledgeReview.objects.create(document=doc, source_hash=file_hash(doc),
+                    original=text, draft=text, approved_hash=h, validated_hash=h,
+                    report={'draft_hash': h, 'missing': [], 'comparisons': []})
                 with patch('knowledge.rag.embeddings', return_value=[[0.2, 0.8]]):
                     call_command('process_rag_queue', limit=1, stdout=StringIO())
                 doc.refresh_from_db()
@@ -242,7 +261,7 @@ class StructuredIngestionTests(TestCase):
         from .models import Document
         u = get_user_model().objects.create_user('v4_u', password='testPassword123!')
         other = get_user_model().objects.create_user('v4_other', password='testPassword123!')
-        doc = Document.objects.create(owner=u, filename='t.txt', file='documents/t.txt', status='ready', normalized_text='# Treść')
+        doc = Document.objects.create(owner=u, department=join_it(u), filename='t.txt', file='documents/t.txt', status='ready', normalized_text='# Treść')
         self.client.force_login(other)
         self.assertEqual(self.client.get(f'/document/{doc.pk}/markdown/').status_code, 404)
         self.client.force_login(u)
@@ -258,32 +277,34 @@ class ArchiveAndDedupTests(TestCase):
 
     def test_stats_hides_history_and_archive_shows_it(self):
         from .models import QueryLog
-        QueryLog.objects.create(owner=self.user, question='Tajne pytanie?', answer='Odpowiedz', model_name='test')
+        QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question='Tajne pytanie?', answer='Odpowiedz', model_name='test')
         self.assertNotContains(self.client.get('/stats/'), 'Tajne pytanie?')
         self.assertContains(self.client.get('/history/'), 'Tajne pytanie?')
 
     def test_archive_collapses_old_duplicate_questions(self):
         from .models import QueryLog
-        QueryLog.objects.create(owner=self.user, question='Jaki kod?', answer='Stara odpowiedź', model_name='test')
-        QueryLog.objects.create(owner=self.user, question='  JAKI   kod? ', answer='Nowa odpowiedź', model_name='test')
+        QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question='Jaki kod?', answer='Stara odpowiedź', model_name='test')
+        QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question='  JAKI   kod? ', answer='Nowa odpowiedź', model_name='test')
         response = self.client.get('/history/')
         self.assertEqual(len(response.context['queries']), 1)
 
     def test_request_key_unique_per_user(self):
         from django.db import IntegrityError, transaction
         from .models import QueryLog
-        QueryLog.objects.create(owner=self.user, request_key='a'*64, question='A', model_name='test')
+        QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), request_key='a'*64, question='A', model_name='test')
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                QueryLog.objects.create(owner=self.user, request_key='a'*64, question='A', model_name='test')
+                QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), request_key='a'*64, question='A', model_name='test')
 
 
 class RankingAndQualityTests(TestCase):
     def setUp(self):
         from .models import EvaluationCase
-        self.owner = get_user_model().objects.create_user('quality_owner', password='Password123!', is_staff=True)
+        from site_controls.models import SiteDisplay
+        SiteDisplay.objects.filter(pk=1).update(quality_lab=True)
+        self.owner = get_user_model().objects.create_superuser('quality_owner', password='Password123!', is_staff=True)
         self.other = get_user_model().objects.create_user('quality_other', password='Password123!')
-        self.doc = Document.objects.create(owner=self.owner, filename='manual.txt', file='documents/manual.txt',status='ready',embedding_model='test-model')
+        self.doc = Document.objects.create(owner=self.owner, department=join_it(self.owner), filename='manual.txt', file='documents/manual.txt',status='ready',embedding_model='test-model')
         self.a = Chunk.objects.create(document=self.doc, position=0, text='Router XR-120 ma kod awarii E01.', vector=[0.6,0.8])
         self.b = Chunk.objects.create(document=self.doc, position=1, text='Rośliny zielone kwitną wiosną.', vector=[1.0,0.0])
 
@@ -302,8 +323,8 @@ class RankingAndQualityTests(TestCase):
 
     def test_admin_permissions(self):
         self.client.force_login(self.other)
-        self.assertEqual(self.client.get('/quality/').status_code,403)
-        self.assertEqual(self.client.post('/quality/add/',{'question':'test','expected_terms':'x'}).status_code,403)
+        self.assertEqual(self.client.get('/quality/').status_code,404)
+        self.assertEqual(self.client.post('/quality/add/',{'question':'test','expected_terms':'x'}).status_code,404)
         self.client.force_login(self.owner)
         self.assertEqual(self.client.get('/quality/').status_code,200)
         self.client.post('/quality/add/',{'question':'Jaki jest kod?','expected_terms':'E01; XR-120','expected_document':str(self.doc.pk)})

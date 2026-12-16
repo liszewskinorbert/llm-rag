@@ -1,0 +1,156 @@
+{# # cpu_rag department ACL v1 #}
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dokumenty · RAG</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1120;--card:#111b2d;--line:#364865;--copy:#eff6ff;--muted:#b9c9de;--accent:#94f3db;--ink:#071c18}
+*{box-sizing:border-box}body{margin:0;color:var(--copy);background:radial-gradient(ellipse at 10% 12%,#1e2b51,transparent 58%),radial-gradient(ellipse at 95% 95%,#103d3b,transparent 49%),var(--bg);font:16px/1.5 system-ui,sans-serif;min-height:100vh}
+main{width:min(1160px,100%);margin:auto;padding:clamp(16px,4vw,36px)}h1,h2,p{margin:0 0 .65rem}h1{font-size:clamp(2rem,4vw,3rem);letter-spacing:-.04em}h2{font-size:1.28rem}
+a{color:var(--accent);text-underline-offset:3px}.muted{color:var(--muted)}.eyebrow{font-size:.77rem;letter-spacing:.11em;text-transform:uppercase;color:var(--accent);font-weight:750}
+.panel,.notice{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(14px,3vw,24px);margin:14px 0}.notice{padding:10px 14px}
+.top{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}.top .panel{margin:0}.counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:12px 0}
+.counts span,.pill,.doc-filter a{padding:5px 10px;border-radius:20px;background:#1e304a;font-size:.88rem}
+.counts a,.doc-filter a{text-decoration:none}.doc-filter{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}.doc-filter a[aria-current]{background:var(--accent);color:var(--ink);font-weight:700}
+.drop{display:block;border:1px dashed #7d9bb4;border-radius:12px;padding:13px;margin:12px 0;background:#0d1729}.drop.drag{outline:2px solid var(--accent)}
+.drop input{width:100%;margin-top:8px;color:var(--copy)}.drop strong{display:block}
+#chosen-files{display:block;overflow-wrap:anywhere;white-space:pre-line}
+button{border:1px solid var(--line);border-radius:9px;padding:8px 12px;background:#20324c;color:var(--copy);font:inherit;font-weight:650;cursor:pointer}
+button.primary{background:var(--accent);color:var(--ink);border-color:transparent}button.danger{color:#ffd4cb;background:#392a38}button:disabled{opacity:.52;cursor:not-allowed}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid #f4de7a;outline-offset:3px}
+.list{list-style:none;padding:0;margin:0}.doc-row{padding:12px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,2fr) minmax(110px,1fr) auto;gap:10px;align-items:center}
+.doc-row strong{display:block;overflow-wrap:anywhere}.doc-row form{display:inline}.status-ready{color:#b4ffed}.status-failed{color:#ffd4cb}.status-processing{color:#ffe8ab}.status-pending{color:#d5e5fb}.actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.pager{margin-top:14px;display:flex;gap:12px;flex-wrap:wrap}
+main .rag-nav{background:#121f34;border-color:var(--line)}main .rag-nav a{color:var(--copy)}main .rag-nav a:hover,main .rag-nav a:focus-visible{background:#20324c}main .rag-nav a[aria-current=page]{background:var(--accent);color:var(--ink)}
+@media(max-width:680px){.top{grid-template-columns:1fr}.doc-row{grid-template-columns:minmax(0,1fr) auto}.actions{grid-column:1/-1}}
+</style>{% include "knowledge/_theme_public.html" %}
+</head>
+<body class="rag-ui rag-docs"><main>
+{% include "site_controls/navigation.html" %}
+<div class="eyebrow">RAG / Baza wiedzy</div>
+<h1>Dokumenty</h1>
+<p class="muted">Dodaj pliki, sprawdź kolejkę i zobacz, kiedy dokumenty są gotowe do wyszukiwania.</p>
+{% for message in messages %}<p class="notice" role="status">{{ message }}</p>{% endfor %}
+<div class="top">
+<section class="panel" aria-labelledby="add-title">
+<h2 id="add-title">Dodaj pliki</h2>
+<p class="muted">TXT, MD, DOCX i PDF z tekstem. Do {{ max_files }} plików, {{ max_file_mib }} MB na plik i {{ max_total_mib }} MB na paczkę.</p>
+<form action="{% url 'documents_upload' %}" method="post" enctype="multipart/form-data">
+{% csrf_token %}
+{% if departments %}<label for="rag-department">Dział dokumentu</label>
+<select id="rag-department" name="department" required>
+{% if departments|length != 1 %}<option value="">Wybierz dział</option>{% endif %}
+{% for group in departments %}<option value="{{ group.pk }}">{{ group.name }}</option>{% endfor %}
+</select>
+{% else %}<p class="notice">Brak przypisania do działu. Administrator może nadać Ci dostęp.</p>{% endif %}
+<label class="drop" id="drop-zone" for="doc-files"><strong>Przeciągnij pliki tutaj albo wybierz je z dysku</strong>
+<input id="doc-files" name="files" type="file" accept=".txt,.md,.pdf,.docx" multiple required></label>
+<p id="chosen-files" class="muted" aria-live="polite"></p>
+<button type="submit" class="primary" {% if not departments %}disabled{% endif %}>Dodaj do kolejki</button>
+</form>
+</section>
+<section class="panel" aria-labelledby="queue-title">
+<h2 id="queue-title">Kolejka indeksowania</h2>
+<div class="counts" aria-label="Liczba dokumentów według stanu">
+<span>W kolejce: <b data-count="pending">{{ counts.pending }}</b></span>
+<span>W trakcie: <b data-count="processing">{{ counts.processing }}</b></span>
+<span>Gotowe: <b data-count="ready">{{ counts.ready }}</b></span>
+<span>Błąd: <b data-count="failed">{{ counts.failed }}</b></span>
+</div>
+<p class="muted" id="queue-progress" role="status" data-active="{{ active|yesno:'true,false' }}" data-url="{% url 'documents_status' %}">{% if active %}Indeksowanie trwa. {% endif %}{% if job.status == "failed" and not job.total %}Ostatnie zadanie nie doszło do przetwarzania. Możesz spróbować uruchomić je ponownie.{% elif job %}Przetworzono {{ job.succeeded }} z {{ job.total }}{% if job.failed_count %}, nieudane: {{ job.failed_count }}{% endif %}.{% else %}Nie uruchomiono jeszcze indeksowania.{% endif %}</p>
+<form method="post" action="{% url 'documents_start' %}">{% csrf_token %}<button type="submit" class="primary" {% if active or not pending_owned %}disabled{% endif %}>Indeksuj oczekujące</button></form>
+<p class="muted">Dostępne do indeksowania: {{ eligible_count }}. Tryb: {% if indexing_mode == 'auto' %}automatyczny po zatwierdzeniu{% elif indexing_mode == 'scheduled' %}zewnętrzny harmonogram{% else %}ręczny{% endif %}.</p>
+<progress id="queue-meter" max="{% if job.total %}{{ job.total }}{% else %}1{% endif %}" value="{% if job %}{{ job.succeeded|add:job.failed_count }}{% else %}0{% endif %}" style="width:100%" aria-label="Postęp indeksowania"></progress>
+{% if active %}<p class="muted">Przycisk nieaktywny: istnieje aktywne zadanie.</p>{% elif not pending_owned %}<p class="muted">Przycisk nieaktywny: brak oczekujących dokumentów w zakresie Twoich uprawnień.</p>{% endif %}
+{% if old_running %}<p role="alert">Zadanie trwa ponad 30 minut. Sprawdź proces worker i Ollamę; system nie przerywa automatycznie działającego procesu.</p>{% endif %}
+{% if job.status == 'failed' %}<p class="muted">Ostatnie zadanie nie powiodło się. Dokumenty z błędem można ponowić na liście.</p>{% endif %}
+<p class="muted" style="margin-top:10px">Do {{ batch_size }} oczekujących plików na raz. Gotowych dokumentów nie indeksujemy ponownie.</p>
+</section>
+</div>
+<section class="panel" aria-labelledby="library-title">
+<h2 id="library-title">Twoje pliki</h2>
+<nav class="doc-filter" aria-label="Filtr stanu dokumentu">
+<a href="{% url 'documents' %}"{% if not doc_filter %} aria-current="page"{% endif %}>Wszystkie</a>
+<a href="?status=review"{% if doc_filter == 'review' %} aria-current="page"{% endif %}>Do analizy ({{ counts.review }})</a>
+<a href="?status=pending"{% if doc_filter == 'pending' %} aria-current="page"{% endif %}>W kolejce</a>
+<a href="?status=processing"{% if doc_filter == 'processing' %} aria-current="page"{% endif %}>Przetwarzane</a>
+<a href="?status=ready"{% if doc_filter == 'ready' %} aria-current="page"{% endif %}>Gotowe</a>
+<a href="?status=superseded">Zastąpione ({{ counts.superseded }})</a><a href="?status=failed"{% if doc_filter == 'failed' %} aria-current="page"{% endif %}>Z błędem</a>
+</nav>
+<ul class="list">
+{% for d in doc_page %}
+<li class="doc-row">
+<div><strong>{{ d.filename }}</strong><small class="muted">Dział: {{ d.department.name|default:"bez przypisania" }}</small><br><small class="muted">{{ d.uploaded_at|date:'d.m.Y H:i' }}{% if d.status == 'ready' %} · Fragmenty: {{ d.chunk_count }}{% endif %}</small></div>
+<div>
+{% if d.status == 'review' %}<span class="pill">Do analizy</span>
+{% elif d.status == 'pending' %}<span class="pill status-pending">W kolejce</span>
+{% elif d.status == 'processing' %}<span class="pill status-processing">Przetwarzany</span>
+{% elif d.status == 'ready' %}<span class="pill status-ready">Gotowy</span>
+{% elif d.status == 'superseded' %}<span class="pill">Zastąpiony po scaleniu</span>{% elif d.status == 'failed' %}<span class="pill status-failed">Błąd</span>
+{% else %}<span class="pill">Inny stan</span>{% endif %}
+</div>
+<div class="actions">
+{% if request.user.is_superuser or d.owner_id == request.user.pk %}<a href="{% url 'review_document' d.pk %}">Analiza wiedzy</a>{% endif %}
+{% if d.status == 'ready' or d.status == 'superseded' %}<a href="{% url 'download_document' d.pk %}">Oryginał</a>{% if d.has_markdown and d.status == 'ready' %}<a href="{% url 'preview_document' d.pk %}">Markdown</a>{% endif %}{% endif %}
+{% if d.status == 'failed' and d.department_id in departments_ids %}{% if request.user.is_superuser or d.owner_id == request.user.pk %}<form method="post" action="{% url 'documents_retry' d.pk %}">{% csrf_token %}<button type="submit" {% if active %}disabled{% endif %}>Ponów</button></form>{% endif %}{% endif %}
+{% if d.status != 'processing' %}{% if request.user.is_superuser or d.owner_id == request.user.pk and d.department_id in departments_ids %}<form class="delete-form" method="post" action="{% url 'documents_delete' d.pk %}">{% csrf_token %}<button class="danger" type="submit" {% if active %}disabled{% endif %}>Usuń</button></form>{% endif %}{% endif %}
+</div>
+</li>
+{% empty %}<li class="muted">Nie ma dokumentów w tym widoku.</li>{% endfor %}
+</ul>
+{% if doc_page.paginator.num_pages > 1 %}
+<nav class="pager" aria-label="Strony dokumentów">
+{% if doc_page.has_previous %}<a href="?{% if doc_filter %}status={{ doc_filter }}&amp;{% endif %}page={{ doc_page.previous_page_number }}">Poprzednia</a>{% endif %}
+<span>Strona {{ doc_page.number }} z {{ doc_page.paginator.num_pages }}</span>
+{% if doc_page.has_next %}<a href="?{% if doc_filter %}status={{ doc_filter }}&amp;{% endif %}page={{ doc_page.next_page_number }}">Następna</a>{% endif %}
+</nav>
+{% endif %}
+</section>
+</main>
+<script>
+(() => {
+  const box = document.getElementById('drop-zone');
+  const input = document.getElementById('doc-files');
+  const selection = document.getElementById('chosen-files');
+  const show = () => { selection.textContent = Array.from(input.files, f => f.name).join('\n'); };
+  input.addEventListener('change', show);
+  for (const event of ['dragenter','dragover']) box.addEventListener(event, e => {
+    e.preventDefault(); box.classList.add('drag');
+  });
+  box.addEventListener('dragleave', () => box.classList.remove('drag'));
+  box.addEventListener('drop', e => {
+    e.preventDefault(); box.classList.remove('drag');
+    try { input.files = e.dataTransfer.files; show(); }
+    catch { selection.textContent = 'Wybierz pliki przyciskiem przeglądarki.'; }
+  });
+  document.querySelectorAll('.delete-form').forEach(form => form.addEventListener('submit', e => {
+    if (!confirm('Usunąć ten dokument i jego fragmenty z biblioteki?')) e.preventDefault();
+  }));
+  const progress = document.getElementById('queue-progress');
+  if (progress.dataset.active !== 'true') return;
+  let failures = 0;
+  async function poll() {
+    try {
+      const result = await fetch(progress.dataset.url, {cache:'no-store', credentials:'same-origin'});
+      if (!result.ok || result.redirected) throw new Error('status');
+      const data = await result.json();
+      const job = data.job;
+      for (const key of ['pending','processing','ready','failed']) {
+        document.querySelector('[data-count="' + key + '"]').textContent = Number(data.counts[key]);
+      }
+      if (!data.active) { location.reload(); return; }
+      if (!job) { progress.textContent = 'Oczekiwanie na zakończenie zadania.'; setTimeout(poll, 3000); return; }
+      const meter = document.getElementById('queue-meter');
+      meter.max = Math.max(1, job.total); meter.value = job.succeeded + job.failed;
+      failures = 0;
+      progress.textContent = 'Indeksowanie trwa. Gotowe: ' + job.succeeded + ' z ' + job.total + '; błędy: ' + job.failed + '.';
+    } catch {
+      failures += 1;
+      if (failures >= 3) { progress.textContent = 'Nie można pobrać stanu kolejki. Odśwież stronę, aby sprawdzić wynik.'; return; }
+    }
+    setTimeout(poll, 3000);
+  }
+  setTimeout(poll, 1500);
+})();
+</script>
+</body></html>

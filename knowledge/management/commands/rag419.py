@@ -1,0 +1,105 @@
+from django.contrib.auth import get_user_model
+from django.core.management.base import BaseCommand, CommandError
+from knowledge.benchmark import (BenchmarkRun, canonical_hash, snapshot, generate, manual,
+                                 summary, previous, compare, execute)
+
+
+class Command(BaseCommand):
+    help = 'Testy RAG 4.19.2. Domyślnie lokalnie, poza historią pytań.'
+
+    def add_arguments(self, parser):
+        parser.add_argument('--user', required=True)
+        parser.add_argument('--limit',type=int,default=None)
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument('--gaps',action='store_true')
+        mode.add_argument('--manual',action='store_true')
+        mode.add_argument('--repeat',type=int)
+        mode.add_argument('--demo',action='store_true')
+        parser.add_argument('--label',default='4.19.2')
+        parser.add_argument('--preview',action='store_true')
+        parser.add_argument('--openai',action='store_true')
+        parser.add_argument('--fail-on-regression',action='store_true')
+
+    def handle(self,*args,**opt):
+        def account():
+            user = get_user_model().objects.filter(username=opt['user'],is_active=True,
+                                                    is_superuser=True,is_staff=True).first()
+            if not user:
+                raise CommandError('Wymagany aktywny superadministrator.')
+            return user
+        user = account()
+        limit = opt['limit'] if opt['limit'] is not None else (200 if opt['demo'] or opt['manual'] or opt['gaps'] else 20)
+        if not 1 <= limit <= 200:
+            raise CommandError('Limit 1–200.')
+        docs, corpus, config = snapshot(user)
+        if not docs.exists():
+            raise CommandError('Brak gotowych dokumentów dla bieżącego modelu embeddingów.')
+        base = None
+        if opt['repeat'] is not None:
+            base = BenchmarkRun.objects.filter(owner=user,pk=opt['repeat'],state='done').first()
+            if not base or base.corpus != corpus:
+                raise CommandError('Brak ukończonej serii lub zmienił się indeks. Utwórz nową serię.')
+            cases = base.cases
+        elif opt['manual']:
+            cases = manual(user,limit)
+        elif opt['demo']:
+            from knowledge.demo419 import demo
+            cases = demo(docs)[:limit]
+        elif opt['gaps']:
+            cases = generate(docs,limit)
+        else:
+            from knowledge.natural419 import natural
+            cases = natural(docs,limit)
+        if not cases:
+            raise CommandError('Brak przypadków. Dodaj pytania ręczne lub sprawdź dokumenty.')
+        allowed = set(docs.values_list('pk',flat=True))
+        if any(c['doc'] and c['doc'] not in allowed for c in cases):
+            raise CommandError('Oczekiwane źródło nie jest gotowe.')
+        self.stdout.write(f"Liczba pytań: {len(cases)}. Model lokalny: {config['model']}")
+        if opt['preview']:
+            for i,c in enumerate(cases,1):
+                self.stdout.write(f"{i}. {c['q']} → {c['terms']} (dok. {c['doc']})")
+                if c.get('evidence'):
+                    self.stdout.write('   '+c['evidence'])
+            return
+        if opt['fail_on_regression'] and not base:
+            raise CommandError('Wskaż serię odniesienia przez --repeat ID.')
+        config.update(version='4.19.2',mode='OpenAI' if opt['openai'] else 'Ollama')
+        run = BenchmarkRun.objects.create(owner=user,label=opt['label'][:80],cases=cases,
+            suite=canonical_hash(cases),corpus=corpus,config=config)
+        base = base or previous(run)
+        run.baseline = base.pk if base else None
+        self.stdout.write(f'Seria #{run.pk}')
+        try:
+            for i,c in enumerate(cases,1):
+                if opt['openai']:
+                    self.stdout.write(c['q'])
+                    if input('Płatne API. Zezwalasz na przesłanie tego pytania i dopuszczonych źródeł do OpenAI wraz z ewentualną korektą? Wpisz TAK: ') != 'TAK':
+                        raise CommandError('Brak zgody. Przerwano.')
+                user = account()
+                _, version, current = snapshot(user)
+                if version != corpus or any(config[k]!=v for k,v in current.items()):
+                    raise CommandError('Zmiana indeksu lub konfiguracji. Przerwano.')
+                row = execute(user,c,opt['openai'])
+                run.rows.append(row)
+                if i%5==0:
+                    run.save(update_fields=['rows','baseline'])
+                self.stdout.write(f"{i}/{len(cases)} {row['provider']} {row['elapsed']} ms " +
+                                  (row['error'] or ('OK' if row['ok'] else 'do oceny')) +
+                                  (' | ' + ', '.join(d['code'] for d in row['diagnostics4192']) if row['diagnostics4192'] else ''))
+                if i>=3 and all(r['error'] for r in run.rows[-3:]):
+                    raise CommandError('Trzy kolejne błędy. Sprawdź model, serwer i polityki.')
+            if snapshot(account())[1] != corpus:
+                raise CommandError('Indeks zmieniony podczas testu.')
+            run.state = 'done'
+        finally:
+            if run.state != 'done':
+                run.state = 'stopped'
+            run.save(update_fields=['rows','state','baseline'])
+        stats = summary(run)
+        self.stdout.write(f"Seria #{run.pk}, zaliczone {stats['passed']}/{len(cases)}, błędy {stats['errors']}.")
+        diff = compare(run,base)
+        if diff:
+            self.stdout.write(f"Porównanie z #{base.pk}. Regresje {diff['lost']}, poprawy {diff['gained']}")
+            if opt['fail_on_regression'] and (diff['lost'] or stats['errors']):
+                raise CommandError('Regresja lub błąd serii.')

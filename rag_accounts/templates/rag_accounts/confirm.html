@@ -1,0 +1,21 @@
+{% extends "rag_accounts/base.html" %}
+{% block title %}Nowe hasło{% endblock %}
+{% block content %}
+  <h1>Ustaw nowe hasło</h1>
+  {% if validlink %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      {% for field in form %}
+        <div class="field">{{ field.label_tag }}{{ field }}{{ field.errors }}
+          {% if field.help_text %}<div class="help">{{ field.help_text|safe }}</div>{% endif %}
+        </div>
+      {% endfor %}
+      <button class="primary" type="submit">Zapisz nowe hasło</button>
+    </form>
+  {% else %}
+    <p class="notice">Ten link wygasł, został już użyty albo jest nieprawidłowy.</p>
+    <p><a href="{% url 'password_reset' %}">Poproś o nowy link</a></p>
+  {% endif %}
+  <p class="foot"><a href="{% url 'login' %}">Wróć do logowania</a></p>
+{% endblock %}

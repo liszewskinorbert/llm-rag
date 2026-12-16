@@ -1,0 +1,47 @@
+<style>
+.lab419 .launch{padding:1rem;background:#edf5f8;color:#132e45;border-radius:12px}
+.lab419 .launch label{display:grid;gap:6px;flex:1;min-width:9rem}
+.lab419 .launch .actions{align-items:end}
+.lab419 progress{width:100%;accent-color:#08776e;height:22px}
+.lab419 .measure{padding:.8rem;border-left:3px solid #08776e;background:#f0f8f7;color:#17364b}
+.lab419 .measure pre{max-height:24rem;overflow:auto}
+.lab419 summary{overflow-wrap:anywhere}
+</style>
+<div class="launch">
+<form method="post" action="{% url 'quality_dashboard' %}">{% csrf_token %}
+<div class="actions">
+<label>Zestaw pytań<select name="kind"><option value="natural">Naturalne · procedury i fakty</option><option value="manual">Ręczne · aktywne wzorce</option><option value="gaps">Luki w cytatach · 4.19</option></select></label>
+<label>Maksymalnie<select name="limit"><option>5</option><option>10</option><option selected>20</option><option>50</option><option>100</option><option>200</option></select></label>
+<label>Nazwa serii<input name="label" maxlength="80" placeholder="np. Qwen na CPU"></label>
+<button name="action" value="start">Uruchom lokalnie</button>
+</div></form>
+<p>Ollama · bez użycia cache odpowiedzi. Liczba prób zależy od znalezionych wzorców. Raport zapisze pełne fragmenty przekazane do modelu. Uruchomienie przez przeglądarkę nie korzysta z OpenAI.</p>
+<details><summary>Podgląd pytań w terminalu i tryb ręczny</summary>
+<code>python manage.py rag419 --user "{{ request.user.username }}" --preview --limit 20</code>
+<p>W formularzu ręcznym wpisz <code>@brak</code> jako wzorzec przy oczekiwanej odmowie. Pytania z lukami są dostępne przez <code>--gaps</code>.</p></details>
+</div>
+{% if run419.config.notice %}<p>{{ run419.config.notice }}</p>{% endif %}
+{% if web419 %}
+<h3>Postęp serii #{{ run419.pk }}</h3>
+<progress id="labprogress" max="{{ run419.cases|length }}" value="{{ run419.rows|length }}"></progress>
+<p role="status" id="labstate">Odczyt postępu…</p>
+<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<button name="action" value="stop">Zatrzymaj po bieżącej próbie</button></form>
+<script>
+(function(){
+const info=document.getElementById("labstate"), bar=document.getElementById("labprogress");
+async function refresh(){
+ try{
+  const res=await fetch("?run={{ run419.pk }}&progress=1",{cache:"no-store"});
+  if(!res.ok || res.redirected) throw Error();
+  const data=await res.json();
+  if(["done","stopped"].includes(data.state)){location.replace("?run={{ run419.pk }}");return;}
+  bar.value=data.n;
+  const eta=data.seconds===null?"szacowanie czasu":("pozostało około "+Math.floor(data.seconds/60)+" min "+data.seconds%60+" s");
+  info.textContent=data.n+" / "+data.total+" · "+(data.stale?"Brak postępu przez 20 min. Można rozpocząć nową serię.":data.state==="stopping"?"Oczekiwanie na zakończenie próby":data.state==="queued"?"Oczekiwanie na start":eta);
+ }catch(e){info.textContent="Nie udało się odczytać postępu. Sprawdź sesję i połączenie."}
+ setTimeout(refresh,3000);
+}
+refresh();
+})();
+</script>
+{% endif %}

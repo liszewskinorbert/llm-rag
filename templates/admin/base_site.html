@@ -1,0 +1,9 @@
+{% extends "admin/base.html" %}
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | RAG{% endblock %}
+{% block branding %}
+<div id="site-name"><a href="{% url 'admin:index' %}">RAG / Administracja</a></div>
+{% endblock %}
+{% block extrahead %}
+{{ block.super }}
+{% include "knowledge/_theme_admin.html" %}
+{% endblock %}

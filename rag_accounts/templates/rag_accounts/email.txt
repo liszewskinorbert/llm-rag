@@ -1,0 +1,6 @@
+Ktoś poprosił o zmianę hasła do Twojego konta w RAG.
+
+Aby ustawić nowe hasło, otwórz jednorazowy link:
+{{ protocol }}://{{ domain }}{% url 'password_reset_confirm' uidb64=uid token=token %}
+
+Jeśli to nie Ty, zignoruj wiadomość. Twoje hasło nie zostało zmienione.

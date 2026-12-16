@@ -229,7 +229,8 @@ def _redundancy(candidate, selected):
 
 def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
                 min_similarity=0.35, *, min_sources=1,
-                relative_cutoff=0.50, context_char_budget=6500):
+                relative_cutoff=0.50, context_char_budget=6500,
+                advanced=False, trace=None, variant_vectors=()):
     """Return [(cosine, lexical, chunk, detail), ...] in evidence order.
 
     Candidate pooling is the union of cosine, BM25 and exact-id leaders;
@@ -238,6 +239,11 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     """
     if not chunks or top_k <= 0 or candidate_limit <= 0:
         return []
+    from .advanced_rag import plan, evidence, coverage
+    query_plan = plan(query) if advanced else {'intent': 'legacy', 'variants': [query]}
+    if trace is not None:
+        trace.update(query_plan)
+        trace['candidates'] = []
     n = len(chunks)
     named_docs = _named_documents(query, chunks)
     scope = _scope(query)
@@ -247,14 +253,20 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     focused_docs = set(named_docs) if named_docs else set()
     topic = _topic(query)
     cos = [cosine(query_vector, c.vector) for c in chunks]
+    variant_cos = [max((cosine(v, c.vector) for v in variant_vectors), default=0.0) for c in chunks] if advanced else [0.0]*n
+    semantic = [max(a, .92*b) for a,b in zip(cos, variant_cos)] if advanced and variant_vectors else cos
     lex = [lexical_score(query, _text(c)) for c in chunks]
     bm25 = bm25_scores(query, chunks)
+    if advanced and len(query_plan['variants']) > 1:
+        expanded = bm25_scores(query_plan['variants'][1], chunks)
+        # Original lexical relevance remains; expansion is only a secondary signal.
+        bm25 = [a + 0.35*b for a,b in zip(bm25, expanded)]
     # Filenames are a weak document-level hint, not content for each chunk.
     filename_match = [lexical_score(query, _filename(c)) for c in chunks]
     q_ids = identifiers(query)
     matched_ids = [q_ids & identifiers(_text(c)) for c in chunks]
     exact = [bool(s) for s in matched_ids]
-    qualified = [i for i in range(n) if (cos[i] >= min_similarity or lex[i] > 0 or exact[i])
+    qualified = [i for i in range(n) if (semantic[i] >= min_similarity or lex[i] > 0 or exact[i])
                  and (not focused_docs or chunks[i].document_id in focused_docs)]
     # Topic-bearing sections are eligible even if their embedding similarity
     # falls below the usual threshold. This does not bypass owner filtering,
@@ -271,7 +283,7 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
         qualified = [i for i in qualified if q_ids.issubset(matched_ids[i])]
     if not qualified:
         return []
-    sem_order = sorted(qualified, key=lambda i: (-cos[i], i))
+    sem_order = sorted(qualified, key=lambda i: (-semantic[i], i))
     bm_order = sorted(qualified, key=lambda i: (-bm25[i], i))
     rrf = _rrf([sem_order, bm_order], n)
     max_bm = max((bm25[i] for i in qualified), default=0) or 1
@@ -280,7 +292,7 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     score = {}
     for i in qualified:
         bm_norm = bm25[i] / max_bm
-        score[i] = (0.32 * max(0.0, cos[i]) + 0.20 * bm_norm +
+        score[i] = (0.32 * max(0.0, semantic[i]) + 0.20 * bm_norm +
                     0.17 * lex[i] + 0.16 * (rrf[i] / (2 / 61)) +
                     0.15 * (len(matched_ids[i]) / len(q_ids) if q_ids else 0.0) +
                     0.02 * filename_match[i] +
@@ -296,6 +308,19 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
         for i in qualified:
             if i not in score:
                 score[i] = 0.02 * filename_match[i] + 0.08 * max(0, cos[i])
+    base_score = dict(score)
+    boosts = {i: evidence(query_plan, _text(chunks[i])) if advanced and semantic[i] >= min_similarity else 0.0 for i in qualified}
+    inflection = {i: coverage(query_plan.get('content_terms', []), _text(chunks[i]))
+                  if advanced and not focused_docs and not q_ids and scope == 'simple' else 0.0 for i in qualified}
+    for i in qualified:
+        score[i] += 0.38 * boosts[i] + 0.12 * inflection[i]
+    if trace is not None:
+        trace['candidates'] = [dict(chunk_id=getattr(chunks[i], 'pk', None),
+            document_id=chunks[i].document_id, section=getattr(chunks[i], 'section_title', ''),
+            cosine=round(cos[i], 4), variant_cosine=round(variant_cos[i],4), bm25=round(bm25[i],4), base=round(base_score[i],4),
+            coverage=round(inflection[i],4),
+            intent_score=round(boosts[i],4), final=round(score[i],4))
+            for i in sorted(qualified,key=lambda i:(-score[i],i))[:min(50,max(candidate_limit,top_k))]]
     adaptive_cap = {'simple': 3, 'detailed': 6, 'broad': 12, 'comparison': 12}[scope]
     if scope in ('broad', 'comparison'):
         context_char_budget = max(context_char_budget, 12000)
@@ -305,6 +330,13 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     # For ordinary simple questions keep previous behavior and evidence floor.
     preselect = sorted(qualified, key=lambda i: (-score[i], i))[:max(candidate_limit, top_k)]
     max_score = max(score[i] for i in preselect)
+    # For narrowly scoped individual procedures, avoid competing passages about
+    # collective incidents or single objects when strong direct evidence exists.
+    if advanced and scope == 'simple' and query_plan['intent'] == 'individual_procedure' and not q_ids and query_plan.get('anchors') and boosts[preselect[0]] >= .72:
+        direct = [i for i in preselect if boosts[i] >= .72]
+        if direct:
+            preselect = direct
+            top_k = min(top_k, 2)
     if (len(focused_docs) == 1 and _focused_short_question(query, topic)
             and preselect and _topic_strength(chunks[preselect[0]], topic) >= .9):
         top_k = 1
@@ -355,6 +387,10 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     # chunks would be misleading and waste tokens.
     return [(cos[i], lex[i], chunks[i], {
         'bm25': round(bm25[i], 4),
+        'intent_score': round(boosts[i], 4),
+        'coverage': round(inflection[i], 4),
+        'variant_cosine': round(variant_cos[i], 4),
+        'base_score': round(base_score[i], 4),
         'ranking_score': round(score[i], 4),
         'exact_identifier': exact[i],
         'matched_identifiers': sorted(matched_ids[i]),

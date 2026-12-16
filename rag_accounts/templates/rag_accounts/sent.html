@@ -1,0 +1,7 @@
+{% extends "rag_accounts/base.html" %}
+{% block title %}Sprawdź pocztę{% endblock %}
+{% block content %}
+  <h1>Sprawdź pocztę</h1>
+  <p class="muted">Jeśli podany adres jest przypisany do konta, które może odzyskać hasło, i nie przekroczono limitu prób, otrzymasz wiadomość z linkiem. Sprawdź również spam.</p>
+  <p class="foot"><a href="{% url 'login' %}">Wróć do logowania</a></p>
+{% endblock %}

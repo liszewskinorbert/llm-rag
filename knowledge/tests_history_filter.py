@@ -1,3 +1,4 @@
+from .department_acl import scope_token
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from .models import QueryLog
@@ -8,9 +9,9 @@ class HistoryFilterTests(TestCase):
         self.user = get_user_model().objects.create_user('history_filter_owner', password='Password123!')
         self.other = get_user_model().objects.create_user('history_filter_other', password='Password123!')
         self.client.force_login(self.user)
-        self.pending = QueryLog.objects.create(owner=self.user, question='Pytanie do oceny', answer='A', model_name='test')
-        self.rated = QueryLog.objects.create(owner=self.user, question='Pytanie ocenione', answer='B', model_name='test', feedback='good')
-        QueryLog.objects.create(owner=self.other, question='Tajne pytanie innego', model_name='test')
+        self.pending = QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question='Pytanie do oceny', answer='A', model_name='test')
+        self.rated = QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question='Pytanie ocenione', answer='B', model_name='test', feedback='good')
+        QueryLog.objects.create(owner=self.other, acl_scope=scope_token(self.other), question='Tajne pytanie innego', model_name='test')
 
     def test_default_shows_only_pending(self):
         response = self.client.get('/history/')
@@ -36,7 +37,7 @@ class HistoryFilterTests(TestCase):
         self.assertEqual(self.pending.feedback, 'bad')
 
     def test_dedup_before_tab_filter(self):
-        QueryLog.objects.create(owner=self.user, question=' Pytanie   do oceny ', answer='Nowsza', model_name='test', feedback='good')
+        QueryLog.objects.create(owner=self.user, acl_scope=scope_token(self.user), question=' Pytanie   do oceny ', answer='Nowsza', model_name='test', feedback='good')
         self.assertNotContains(self.client.get('/history/'), 'Pytanie do oceny')
         self.assertContains(self.client.get('/history/?status=rated'), 'Nowsza')
 

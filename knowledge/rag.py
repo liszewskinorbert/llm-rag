@@ -1,3 +1,4 @@
+# cpu_rag department ACL v1
 """Wyszukiwanie hybrydowe w ramach dokumentów zalogowanego użytkownika.
 
 Uwaga: ranking wykonuje się w Pythonie, przeznaczony do małych lokalnych zbiorów.
@@ -14,11 +15,16 @@ from docx import Document as WordDocument
 from pypdf import PdfReader
 from django.conf import settings
 from django.db import transaction
+from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 from .ingestion import prepare_document, PARSER_VERSION
 from .models import Chunk, Document, AnswerCache, QueryLog
-from .ai_providers import embeddings, answer, llm_identifier, embedding_identifier, llm_provider, configuration_signature, ai_scope
+from .department_acl import department_filter, scope_token, sources_allowed, allow_model_data, data_model_scope
+from .ai_providers import embeddings, answer, llm_identifier, embedding_identifier, llm_provider, configuration_signature, ai_scope, local_test_scope
+from . import ai_routing as routing
+from .routing_core import answer_warnings, priority_sla_missing
 from .ranking import RANKING_VERSION, rank_chunks
+from .advanced_rag import VERSION as ADVANCED_VERSION, clean_answer, procedure_missing, plan
 from .rag_timing import RAGTiming
 from .answer_quality import evaluate_answer, QUALITY_VERSION
 from .usage_monitor import capture_calls, summarize_calls, persist_calls, usage_totals
@@ -91,27 +97,50 @@ def lexical_score(query, text):
 
 
 def index_document(document):
-    with ai_scope(document.owner):
+    with data_model_scope(document.owner), local_test_scope():
         return _index_document_scoped(document)
 
 
 def _index_document_scoped(document):
     """Indeksacja w procesie roboczym; zachowuje poprzednie chunki do czasu sukcesu."""
+    from .knowledge_review import check_index
+    try:
+        review = check_index(document)
+    except Exception as exc:
+        document.status = "review"
+        document.error = str(exc)[:2000]
+        document.save(update_fields=["status", "error"])
+        raise
     document.status = 'processing'
     document.error = ''
     document.save(update_fields=['status', 'error'])
     try:
+        from .ai_providers import embedding_provider
+        if embedding_provider() != 'ollama':
+            raise PermissionDenied('Indeksowanie wymaga lokalnych embeddingów.')
+        allow_model_data(embedding_provider())
         markdown, parts = prepare_document(
             document.file.path,
             size=settings.RAG_CHUNK_SIZE,
             overlap=settings.RAG_CHUNK_OVERLAP,
         )
-        vectors = []
-        for i in range(0, len(parts), 8):
-            vectors.extend(embeddings([text for text, _, _ in parts[i:i+8]]))
+        if review is not None:
+            from .ingestion import _sections_from_markdown, chunk_section
+            markdown = review.draft
+            parts = [(part, section.page, section.title) for section in _sections_from_markdown(markdown) for part in chunk_section(section, settings.RAG_CHUNK_SIZE, settings.RAG_CHUNK_OVERLAP)]
+            if not parts:
+                raise ValueError("Zatwierdzona treść jest pusta.")
+        from .embedding_cache import document_embeddings
+        vectors = document_embeddings(document, [text for text, _, _ in parts], embeddings)
         if len(vectors) != len(parts):
             raise ValueError('Niepoprawna liczba embeddingów.')
         with transaction.atomic():
+            from .conflict_resolution import retire_merged, assert_fresh
+            current = Document.objects.select_for_update().get(pk=document.pk)
+            latest = check_index(current)
+            if latest.pk != review.pk or latest.updated_at != review.updated_at:
+                raise ValueError('Akceptacja zmieniła się podczas indeksowania.')
+            assert_fresh(current, latest.report, lock=True)
             document.chunks.all().delete()
             Chunk.objects.bulk_create([
                 Chunk(document=document, position=i, text=part, vector=vector,
@@ -127,6 +156,7 @@ def _index_document_scoped(document):
             document.indexed_at = timezone.now()
             document.save(update_fields=['status', 'chunk_count', 'embedding_model',
                                          'index_revision', 'normalized_text', 'parser_version', 'indexed_at'])
+            retire_merged(current,latest.report)
     except Exception as exc:
         document.status = 'failed'
         document.error = str(exc)[:2000]
@@ -136,13 +166,14 @@ def _index_document_scoped(document):
 
 def _knowledge_signature(user):
     """Podpis treści dostępnych temu użytkownikowi, bez czytania wszystkich wektorów."""
-    docs = Document.objects.filter(owner=user, status='ready', embedding_model=embedding_identifier())
+    docs = Document.objects.filter(department_filter(user), status='ready', embedding_model=embedding_identifier())
     parts = list(docs.order_by('pk').values_list('pk', 'index_revision'))
     return parts
 
 
 def _cache_key(user, question):
     payload = {
+        'department_acl': scope_token(user),
         'question': ' '.join(question.split()).casefold(),
         'model': llm_identifier(),
         'provider': llm_provider(),
@@ -150,7 +181,11 @@ def _cache_key(user, question):
         'top_k': settings.RAG_TOP_K,
         'min_sim': settings.RAG_MIN_SIMILARITY,
         'knowledge': _knowledge_signature(user),
-        'prompt_version': 'v4.14-ranking',
+        'prompt_version': ADVANCED_VERSION + '-4191',
+        'routing_version': routing.VERSION,
+        'advanced_enabled': getattr(settings, 'RAG_ADVANCED_ENABLED', True),
+        'advanced_retry': getattr(settings, 'RAG_ADVANCED_RETRY', False),
+        'advanced_vector_variants': getattr(settings, 'RAG_ADVANCED_VECTOR_VARIANTS', False),
         'quality_version': QUALITY_VERSION,
         'ranking_version': RANKING_VERSION,
         'ranking_max_sources': getattr(settings, 'RAG_DYNAMIC_MAX_SOURCES', 5),
@@ -163,12 +198,9 @@ def _cache_key(user, question):
 
 
 def _save_query(user, question, result, sources, diagnostics, request_key=None):
-    """Co najwyżej jeden wpis historii na użytkownika, pytanie, model i wersję wiedzy.
-
-    Stare rekordy bez request_key pozostają nietknięte, aby nie utracić ocen.
-    Ostateczna blokada duplikatów jest również na poziomie bazy danych.
-    """
+    """Zachowaj oceny poprzednich wersji. Historia nie wybiera odpowiedzi."""
     data = dict(
+        acl_scope=diagnostics.get('_acl_scope', scope_token(user)),
         question=question, answer=result, sources=sources,
         model_name=diagnostics['model'],
         searched_chunks=diagnostics['chunk_count'],
@@ -179,32 +211,62 @@ def _save_query(user, question, result, sources, diagnostics, request_key=None):
         cache_hit=diagnostics['cache_hit'],
     )
     if request_key is None:
-        return QueryLog.objects.create(owner=user, **data)
-    record, _ = QueryLog.objects.get_or_create(
-        owner=user, request_key=request_key, defaults=data)
-    return record
+        return QueryLog.objects.create(owner=user, **data), True
+
+    with transaction.atomic():
+        current, created = QueryLog.objects.select_for_update().get_or_create(
+            owner=user, request_key=request_key, defaults=data)
+        if created or (current.answer == result and current.sources == sources
+                       and current.acl_scope == data['acl_scope']):
+            return current, created
+        # Zwolnij klucz, pozostawiając treść i ocenę przy starej wersji.
+        current.request_key = None
+        current.save(update_fields=['request_key'])
+        return QueryLog.objects.create(owner=user, request_key=request_key, **data), True
 
 
-def ask_with_diagnostics(user, question):
-    with ai_scope(user):
-        return _ask_with_diagnostics_scoped(user, question)
+def ask_with_diagnostics(user, question, *, bypass_cache=False, detailed=False, cloud_consent=False, evaluation=False):
+    # Record configured provider BEFORE forcing local embeddings/retrieval. A separate
+    # gateway may call OpenAI only after all selected chunks and the request are checked.
+    configured = routing.configured_model(user)
+    with ai_scope(user), local_test_scope():
+        return _ask_with_diagnostics_scoped(user, question, bypass_cache=bypass_cache, detailed=detailed,
+                                            configured=configured, cloud_consent=cloud_consent is True, evaluation=evaluation)
 
 
-def _ask_with_diagnostics_scoped(user, question):
+def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed=False,
+                                 configured=None, cloud_consent=False, evaluation=False):
     """Answer with per-stage timings; keep the existing public return contract.
 
     Per-stage timings are returned to the view and logged, NOT saved as new
     QueryLog database fields. A cache hit skips all measured pipeline stages.
     """
-    from .ai_providers import _ensure_enabled
+    from .ai_providers import _ensure_enabled, embedding_provider
 
+    if evaluation:
+        bypass_cache = True
     _ensure_enabled()  # Blokuje także odpowiedzi zwracane z cache.
+    acl_at_start = scope_token(user)
+    if llm_provider() != 'ollama' or embedding_provider() != 'ollama':
+        raise PermissionDenied('Wyszukiwanie i lokalna ścieżka RAG wymagają Ollamy.')
+    allow_model_data(llm_provider())
+    allow_model_data(embedding_provider())
+    configured = configured or {'provider': 'unavailable', 'model': 'Nieznany'}
+    route_info = {'version': routing.VERSION, 'configured_provider': configured['provider'],
+                  'configured_model': configured['model'], 'cloud_requested': cloud_consent,
+                  'cloud_allowed': False, 'embedding_provider': embedding_provider(),
+                  'embedding_model': embedding_identifier(), 'departments': [],
+                  'reason': 'Brak zgody na chmurę dla bieżącego pytania.',
+                  'actual_provider': 'none', 'actual_model': '', 'api_calls': [],
+                  'answer_from_cache': False}
     start = time.perf_counter()
     timing = RAGTiming()
 
     key = _cache_key(user, question)
-    cached = AnswerCache.objects.filter(owner=user, cache_key=key).first()
-    if cached:
+    # Cloud requests must perform retrieval and authorization BEFORE reading any cache.
+    cached = None if bypass_cache or cloud_consent else AnswerCache.objects.filter(owner=user, cache_key=key).first()
+    cache_write = not bypass_cache and not cloud_consent
+    if cached and cached.sources and sources_allowed(user, cached.sources) and scope_token(user) == acl_at_start:
         elapsed = round((time.perf_counter() - start) * 1000)
         diagnostics = {
             'chunk_count': 0,
@@ -215,8 +277,12 @@ def _ask_with_diagnostics_scoped(user, question):
             'model': llm_identifier(),
             'provider': llm_provider(),
             'cache_hit': True,
+            '_acl_scope': acl_at_start,
             'ranking': RANKING_VERSION,
         }
+        route_info.update(actual_provider='cache', actual_model='', answer_from_cache=True,
+                          reason='Lokalna odpowiedź z cache; nie wywołano modelu.')
+        diagnostics['routing'] = route_info
         _add_stage_diagnostics(diagnostics, timing)
         diagnostics['usage'] = {'from_cache': True, 'calls': 0, 'cost_usd': '0'}
         diagnostics['usage_totals'] = _safe_usage_totals(user.pk)
@@ -225,17 +291,17 @@ def _ask_with_diagnostics_scoped(user, question):
             'status': 'not_checked', 'warnings': [],
             'note': 'Odpowiedź z cache. Analiza źródeł nie była ponownie wykonywana.',
         }
-        entry = _save_query(user, question, cached.answer, cached.sources,
+        entry, created = _save_query(user, question, cached.answer, cached.sources,
                             diagnostics, request_key=key)
         diagnostics['query_id'] = entry.pk
-        diagnostics['duplicate'] = True
+        diagnostics['duplicate'] = not created
         timing.log()
-        return entry.answer, entry.sources, diagnostics
+        return cached.answer, cached.sources, diagnostics
 
     # Force evaluation of the ORM queryset INSIDE the measured block.
     with timing.measure('db_fetch'):
         docs = list(Chunk.objects.filter(
-            document__owner=user,
+            department_filter(user, "document__"),
             document__status='ready',
             document__embedding_model=embedding_identifier(),
         ).select_related('document'))
@@ -248,12 +314,21 @@ def _ask_with_diagnostics_scoped(user, question):
     }
     selected = []
     sources = []
+    trace = {}
+    advanced = getattr(settings, "RAG_ADVANCED_ENABLED", True)
+    diagnostics['routing'] = route_info
+    diagnostics["cache_bypassed"] = bypass_cache
+    diagnostics["advanced_version"] = ADVANCED_VERSION if advanced else "legacy"
     if not docs:
+        route_info['reason'] = 'Brak zaindeksowanych źródeł — nie wywołano LLM.'
         result = 'Brak zaindeksowanych dokumentów dla wybranego modelu embeddingowego.'
     else:
         # Includes local embedding computation AND any HTTP wait for Ollama.
         with timing.measure('embedding'):
-            query_vector = embeddings([question])[0]
+            variants = plan(question)['variants'] if (advanced and embedding_provider() == 'ollama' and getattr(settings, 'RAG_ADVANCED_VECTOR_VARIANTS', False)) else [question]
+            query_vectors = embeddings(variants)
+            query_vector = query_vectors[0]
+            diagnostics['embedded_query_count'] = len(query_vectors)
 
         with timing.measure('ranking'):
             selected = rank_chunks(
@@ -264,50 +339,165 @@ def _ask_with_diagnostics_scoped(user, question):
                 context_char_budget=getattr(settings, 'RAG_CONTEXT_CHAR_BUDGET', 6500),
                 candidate_limit=getattr(settings, 'RAG_CANDIDATES', 20),
                 min_similarity=settings.RAG_MIN_SIMILARITY,
+                advanced=advanced, trace=trace if detailed else None,
+                variant_vectors=query_vectors[1:],
             )
 
+        from .compact419 import compact, intent
+        diagnostics['intent'] = intent(question)
+        diagnostics['before_compact'] = len(selected)
+        if advanced:
+            selected = compact(question, selected)
         diagnostics['selected_count'] = len(selected)
         # Build BOTH displayed source references and LLM context here.
         with timing.measure('context_build'):
             sources = [{
-                'number': i, 'document_id': c.document_id,
+                'number': i, 'document_id': c.document_id, 'chunk_id': c.pk,
                 'filename': c.document.filename,
                 'position': c.position + 1,
                 'page_number': c.page_number,
                 'section_title': c.section_title,
                 'score': round(sim, 3), 'lexical_score': round(lex, 3),
                 'bm25': details['bm25'],
+                'intent_score': details.get('intent_score', 0),
+                'coverage': details.get('coverage', 0),
+                'variant_cosine': details.get('variant_cosine', 0),
+                'base_score': details.get('base_score', details['ranking_score']),
                 'ranking_score': details['ranking_score'],
                 'exact_identifier': details['exact_identifier'],
                 'excerpt': c.text[:1000],
             } for i, (sim, lex, c, details) in enumerate(selected, 1)]
-            context = '\n\n'.join(
-                f'[{i}] {c.document.filename}' +
-                (f', strona {c.page_number}' if c.page_number else '') +
-                f', sekcja {c.section_title or "bez nagłówka"}, fragment {c.position+1}:\n{c.text}'
-                for i, (_, _, c, _) in enumerate(selected, 1)
-            ) if selected else ''
+            context = routing.render_context(selected)
 
+        if evaluation:
+            for src, (_, _, chunk, _) in zip(sources, selected):
+                src['excerpt'] = chunk.text
+        if detailed:
+            diagnostics['advanced_trace'] = trace
+            diagnostics['llm_context'] = context
+            from .ai_providers import _prompts
+            diagnostics['logical_system'], diagnostics['logical_prompt'] = _prompts(question, context)
         # Like the previous search_ms, this includes pre-search overhead such as
         # key creation. It now also includes context preparation.
         diagnostics['search_ms'] = round((time.perf_counter() - start) * 1000)
         if not selected:
+            route_info['reason'] = 'Brak dopasowanych źródeł — nie wywołano LLM.'
             result = 'Nie znalazłem odpowiedzi w udostępnionych dokumentach.'
         else:
+            if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
+                raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
+            route = routing.authorize_cloud(user, configured, cloud_consent, question, context,
+                                            selected, sources, acl_at_start)
+            route_info.update(cloud_allowed=route.allowed, reason=route.reason,
+                              departments=list(route.departments))
             with capture_calls() as usage_calls:
                 with timing.measure('generation'):
-                    result = answer(question, context) or 'Model nie zwrócił odpowiedzi.'
-            diagnostics['generation_ms'] = round(timing.measurements_ms['generation'])
-            diagnostics['usage'] = summarize_calls(usage_calls)
+                    if route.allowed:
+                        # Authorize the exact context first, then use a distinct OpenAI cache key.
+                        key = routing.cache_key(key, question, context, route)
+                        diagnostics.update(provider='openai', model='openai:'+route.model)
+                        route_info['expected_model'] = route.model
+                        if detailed:
+                            diagnostics['logical_system'], diagnostics['logical_prompt'] = routing.cloud_prompts(question, context)
+                        cached = None if bypass_cache else AnswerCache.objects.filter(owner=user, cache_key=key).first()
+                        if (cached and sources_allowed(user, cached.sources)
+                                and [(x.get('document_id'), x.get('chunk_id')) for x in cached.sources]
+                                    == [(x['document_id'], x['chunk_id']) for x in sources]):
+                            # Verify policy again before delivering an OpenAI-derived cached answer.
+                            check = routing.authorize_cloud(user, configured, cloud_consent, question, context,
+                                                            selected, sources, acl_at_start)
+                            if not check.allowed or check.signature() != route.signature():
+                                raise PermissionDenied('Polityka chmurowa uległa zmianie. Ponów pytanie.')
+                            result = cached.answer
+                            diagnostics['cache_hit'] = True
+                            route_info.update(actual_provider='cache', actual_model='', answer_from_cache=True,
+                                reason='Odpowiedź OpenAI z cache; nie wysłano nowego zapytania do API.')
+                            cache_write = True
+                        else:
+                            result, metadata = routing.openai_answer(user, configured, route, cloud_consent,
+                                question, context, selected, sources, acl_at_start)
+                            result = clean_answer(result) if advanced else result
+                            route_info['api_calls'].append(metadata)
+                            issues = answer_warnings(question, result, selected, sources)
+                            if metadata.get('incomplete'):
+                                issues.append('niekompletna odpowiedź API')
+                            route_info['answer_call'] = 1
+                            if issues and route.retry:
+                                route_info['retry_attempted'] = True
+                                if detailed:
+                                    diagnostics['cloud_retry_system'], _ = routing.cloud_prompts(question, context, retry=True)
+                                try:
+                                    retry, retry_meta = routing.openai_answer(user, configured, route, cloud_consent,
+                                        question, context, selected, sources, acl_at_start, retry=True)
+                                    retry = clean_answer(retry) if advanced else retry
+                                    route_info['api_calls'].append(retry_meta)
+                                    retry_issues = answer_warnings(question, retry, selected, sources)
+                                    if retry_meta.get('incomplete'):
+                                        retry_issues.append('niekompletna odpowiedź API')
+                                    # Never replace a complete response with an API-truncated one.
+                                    if len(retry_issues) < len(issues) and not retry_meta.get('incomplete'):
+                                        result, metadata, issues = retry, retry_meta, retry_issues
+                                        route_info['answer_call'] = 2
+                                        route_info['retry_used'] = True
+                                except (PermissionDenied, routing.ai.AIProviderError):
+                                    route_info['retry_failed'] = True
+                            actual_model = metadata.get('model', '')
+                            diagnostics['model'] = ('openai:' + actual_model)[:150] if actual_model else ('openai:'+route.model)[:150]
+                            route_info.update(actual_provider='openai', actual_model=actual_model,
+                                              answer_incomplete=bool(metadata.get('incomplete')),
+                                              quality_issues=issues)
+                            # Do not retain potentially incomplete/unreferenced cloud answers in the answer cache.
+                            cache_write = not bypass_cache and not issues and not metadata.get('incomplete')
+                    else:
+                        # No implicit cloud escalation or cross-provider cache fallback.
+                        if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
+                            raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
+                        result = answer(question, context) or 'Model nie zwrócił odpowiedzi.'
+                        route_info.update(actual_provider='ollama', actual_model=llm_identifier())
+                        if advanced:
+                            result = clean_answer(result)
+                            missing = procedure_missing(question, result, selected)
+                            if missing and llm_provider() == 'ollama' and getattr(settings, 'RAG_ADVANCED_RETRY', False):
+                                if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
+                                    raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
+                                retry_question = question + '\nPodaj wszystkie istotne kroki procedury na podstawie źródeł. Nie powtarzaj pytania.'
+                                diagnostics['advanced_retry_attempted'] = True
+                                try:
+                                    retry = clean_answer(answer(retry_question, context) or '')
+                                except Exception:
+                                    retry = ''
+                                    diagnostics['advanced_retry_failed'] = True
+                                if retry and len(procedure_missing(question, retry, selected)) < len(missing):
+                                    result = retry
+                                    diagnostics['advanced_retry_used'] = True
+                                if detailed:
+                                    diagnostics['retry_question'] = retry_question
+            diagnostics['generation_ms'] = 0 if diagnostics['cache_hit'] else round(timing.measurements_ms['generation'])
+            diagnostics['usage'] = ({'from_cache': True, 'calls': 0, 'cost_usd': '0'}
+                                    if diagnostics['cache_hit'] else summarize_calls(usage_calls))
             if usage_calls:
                 try:
                     persist_calls(_usage_db_path(), user.pk, key, usage_calls)
                 except Exception:
-                    # Brak dostępu do pliku metryk nie może blokować odpowiedzi RAG.
                     diagnostics['usage_storage_error'] = True
 
     quality_start = time.perf_counter()
     diagnostics['quality'] = evaluate_answer(question, result, sources, selected, docs)
+    if advanced:
+        missing = procedure_missing(question, result, selected)
+        if missing:
+            diagnostics['quality']['status'] = 'warning'
+            diagnostics['quality']['warnings'].append('Możliwe pominięte elementy procedury: ' + ', '.join(missing) + '. Kontrola heurystyczna.')
+    additional = priority_sla_missing(question, result, selected)
+    if additional:
+        diagnostics['quality']['status'] = 'warning'
+        diagnostics['quality']['warnings'].append('Możliwe pominięte dane: ' + ', '.join(additional) + '. Weryfikacja heurystyczna.')
+    if route_info.get('answer_incomplete'):
+        diagnostics['quality']['status'] = 'warning'
+        diagnostics['quality']['warnings'].append('API zgłosiło niekompletną odpowiedź. Sprawdź limit tokenów i źródła.')
+    if route_info.get('retry_failed'):
+        diagnostics['quality']['warnings'].append('Nie udało się wykonać dozwolonego ponowienia OpenAI; zachowano pierwszą odpowiedź.')
+        diagnostics['quality']['status'] = 'warning'
     diagnostics['quality_ms'] = round((time.perf_counter() - quality_start) * 1000, 2)
     diagnostics['total_ms'] = round((time.perf_counter() - start) * 1000)
     diagnostics.setdefault('usage', summarize_calls([]))
@@ -315,17 +505,25 @@ def _ask_with_diagnostics_scoped(user, question):
     _add_stage_diagnostics(diagnostics, timing)
 
     # Keep existing cache + QueryLog persistence (no schema migration).
-    if sources and selected:
+    if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
+        raise PermissionError('Uprawnienia do dokumentów uległy zmianie.')
+    if detailed and not sources_allowed(user, trace.get('candidates', [])):
+        raise PermissionError('Uprawnienia do dokumentów diagnostycznych uległy zmianie.')
+    diagnostics['_acl_scope'] = acl_at_start
+    if evaluation:
+        timing.log()
+        return result, sources, diagnostics
+    if sources and selected and cache_write and not diagnostics['cache_hit']:
         AnswerCache.objects.update_or_create(
             owner=user, cache_key=key,
             defaults={'answer': result, 'sources': sources},
         )
-    entry = _save_query(user, question, result, sources, diagnostics,
-                        request_key=key)
+    entry, created = _save_query(user, question, result, sources, diagnostics,
+                        request_key=key if cache_write else None)
     diagnostics['query_id'] = entry.pk
-    diagnostics['duplicate'] = (entry.answer != result or entry.question != question)
+    diagnostics['duplicate'] = not created
     timing.log()
-    return entry.answer, entry.sources, diagnostics
+    return result, sources, diagnostics
 
 
 def _add_stage_diagnostics(diagnostics, timing):

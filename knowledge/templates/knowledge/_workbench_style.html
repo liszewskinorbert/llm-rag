@@ -1,0 +1,36 @@
+<style>
+#rag-workbench {
+  color-scheme:dark; color:#eef5ff; padding:clamp(16px,3vw,34px); border:1px solid #293d5a;
+  border-radius:20px; background:radial-gradient(ellipse at 2% 2%,#243963,transparent 58%),
+    radial-gradient(ellipse at 96% 92%,#133d3b,transparent 55%),#0d1628;
+  box-shadow:0 12px 24px #17243b29; overflow-wrap:anywhere; margin-bottom:1.75rem;
+}
+#rag-workbench *{box-sizing:border-box}
+#rag-workbench .rag-wb-intro{margin:0 0 1.25rem}
+#rag-workbench .rag-wb-kicker{display:block;color:#9af3da;font-size:.78rem;letter-spacing:.085em;text-transform:uppercase;font-weight:700}
+#rag-workbench h1{font-size:clamp(1.6rem,3vw,2.4rem);line-height:1.15;letter-spacing:-.03em;margin:.42rem 0}
+#rag-workbench .rag-wb-intro p{color:#c4d2e6;margin:0}
+#rag-workbench .rag-wb-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:clamp(12px,2vw,24px);align-items:start}
+#rag-workbench .rag-wb-card{min-width:0;margin:0;padding:clamp(15px,2.2vw,23px);border:1px solid #354969;background:#111d31;border-radius:14px;box-shadow:none}
+#rag-workbench h2,#rag-workbench h3{margin:0 0 .75rem;line-height:1.25}
+#rag-workbench h2{font-size:1.1rem}
+#rag-workbench h3{margin-top:1.15rem;font-size:1.1rem}
+#rag-workbench textarea{padding:.75rem;min-height:110px;border:1px solid #567092;background:#0b1528;color:#eef5ff;font-size:.98rem;resize:vertical}
+#rag-workbench textarea::placeholder{color:#b4c3d6;opacity:1}
+#rag-workbench button{background:#94f3db;color:#09241e;font-weight:720}
+#rag-workbench button:hover{background:#b4ffed}
+#rag-workbench button:disabled{opacity:.7;cursor:progress}
+#rag-workbench .answer{background:#0b1528;border:1px solid #334964;white-space:pre-wrap;padding:.85rem;line-height:1.55}
+#rag-workbench .muted,#rag-workbench .rag-wb-empty{color:#bccce1}
+#rag-workbench a{color:#a7f8e3;text-underline-offset:.18em}
+#rag-workbench .good{color:#a6f3c5}
+#rag-workbench .bad{color:#ffb5af}
+#rag-workbench summary{cursor:pointer;line-height:1.4;font-weight:650}
+#rag-workbench .rag-wb-source{padding:.7rem;border:1px solid #3b5271;border-radius:9px;scroll-margin-top:1rem}
+#rag-workbench .rag-wb-source:target{border-color:#9af3da}
+#rag-workbench blockquote{margin:.65rem 0;padding-left:.7rem;border-color:#7894b1;font-size:.92rem}
+#rag-workbench :focus-visible{outline:2px solid #f4de7a;outline-offset:3px}
+#rag-workbench .rag-wb-cite{font-weight:700}
+#rag-workbench .rag-wb-sr{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (max-width:720px){#rag-workbench .rag-wb-grid{grid-template-columns:minmax(0,1fr)}}
+</style>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>{% block title %}Logowanie{% endblock %} · RAG</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1120;--card:#111b2d;--line:#364865;--copy:#eff6ff;--muted:#b9c9de;--accent:#94f3db;--ink:#071c18}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:clamp(16px,5vw,64px);background:radial-gradient(ellipse at 10% 12%,#1e2b51,transparent 58%),radial-gradient(ellipse at 95% 95%,#103d3b,transparent 49%),var(--bg);color:var(--copy);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+    .portal{width:min(100%,980px);display:grid;grid-template-columns:1.04fr 1fr;border:1px solid var(--line);border-radius:26px;overflow:hidden;background:var(--card);box-shadow:0 24px 70px #080f1caa}
+    .intro{position:relative;overflow:hidden;isolation:isolate;display:flex;flex-direction:column;justify-content:space-between;gap:46px;padding:clamp(28px,5vw,56px);background:linear-gradient(145deg,#172e4a,#162139 55%,#133632)}
+    .intro:after{position:absolute;inset:0;z-index:-1;content:"";opacity:.5;background:repeating-linear-gradient(90deg,transparent 0 42px,#91f3d71c 42px 43px),repeating-linear-gradient(0deg,transparent 0 42px,#91f3d71c 42px 43px);mask-image:linear-gradient(155deg,transparent 32%,#000)}
+    .brand{display:flex;align-items:center;gap:12px;font-weight:750;letter-spacing:.03em}
+    .brand i{display:grid;place-items:center;width:34px;height:34px;background:var(--accent);border-radius:10px;color:var(--ink);font-style:normal;font-size:19px}
+    .intro p{max-width:29ch;color:var(--muted);margin:0}.hero{font-size:clamp(2rem,4vw,3.8rem);line-height:1.02;letter-spacing:-.05em;max-width:11ch;margin:0 0 16px}
+    .intro small{color:var(--accent);font-weight:650;font-size:.81rem;letter-spacing:.08em;text-transform:uppercase}
+    .content{padding:clamp(24px,5vw,56px);align-self:center;min-width:0}
+    h1{font-size:clamp(1.7rem,3vw,2.4rem);line-height:1.12;letter-spacing:-.035em;margin:0 0 12px}
+    p{margin:0 0 20px}.muted{color:var(--muted)}.field{margin:0 0 18px}
+    label{display:block;font-weight:650;margin-bottom:6px}
+    input:not([type=hidden]){display:block;width:100%;min-width:0;padding:13px 12px;border:1px solid var(--line);border-radius:10px;background:#0b1528;color:var(--copy);font:inherit}
+    button{min-height:46px;border:1px solid transparent;border-radius:10px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
+    button.primary{display:block;width:100%;background:var(--accent);color:var(--ink);margin:22px 0 14px}
+    button.primary:hover{background:#b4ffed}a{color:var(--accent);text-underline-offset:3px}
+    :focus-visible{outline:2px solid #f4de7a;outline-offset:3px}
+    .notice{background:#42362a;border:1px solid #a68b66;color:#fff4ec;padding:10px 12px;border-radius:9px;margin:0 0 15px}
+    .errors,.errorlist{font-size:.92rem;color:#ffe1dc;margin:6px 0 14px;padding-left:20px}
+    .help{font-size:.84rem;color:var(--muted)}.help ul{padding-left:20px}
+    .pw{display:flex;gap:8px;align-items:stretch}.pw button{background:#20324c;border-color:var(--line);color:var(--copy)}.pw button[hidden]{display:none}
+    .foot{margin:16px 0 0}
+    @media(max-width:680px){.portal{grid-template-columns:1fr;border-radius:18px}.intro{gap:20px;padding:24px}.hero{font-size:1.9rem;max-width:none}.intro p,.intro small{display:none}.content{padding:24px}.pw button{padding-inline:10px}}
+  </style>
+{% include "knowledge/_theme_public.html" %}
+</head>
+<body class="rag-ui rag-auth">
+  <div class="portal">
+    <aside class="intro" aria-label="O aplikacji">
+      <div class="brand"><i aria-hidden="true">⌘</i> RAG / Baza wiedzy</div>
+      <div><h2 class="hero">Wiedza pod ręką.</h2><p>Zadawaj pytania, wracaj do dokumentów i sprawdzaj źródła odpowiedzi.</p></div>
+      <small>Dokumenty · Pytania · Źródła</small>
+    </aside>
+    <main class="content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

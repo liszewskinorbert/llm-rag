@@ -1,14 +1,18 @@
+# cpu_rag department ACL v1
 from django.conf import settings
 from django.db import models
+from .department_acl import grouped_upload_to
 
 class Document(models.Model):
+    department = models.ForeignKey("auth.Group", null=True, blank=True, on_delete=models.PROTECT,
+                                   related_name="rag_department_documents", verbose_name="Dział")
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='rag_documents')
-    file = models.FileField(upload_to='documents/%Y/%m/%d')
+    file = models.FileField(upload_to=grouped_upload_to)
     filename = models.CharField(max_length=255)
     uploaded_at = models.DateTimeField(auto_now_add=True)
     embedding_model = models.CharField(max_length=150, blank=True)
     chunk_count = models.PositiveIntegerField(default=0)
-    status = models.CharField(max_length=20, default='pending')
+    status = models.CharField(max_length=20, default='review')
     error = models.TextField(blank=True)
     index_revision = models.PositiveIntegerField(default=0)
     source_folder = models.ForeignKey('FolderSource', null=True, blank=True, on_delete=models.SET_NULL, related_name='documents')
@@ -38,6 +42,8 @@ class Chunk(models.Model):
 
 
 class FolderSource(models.Model):
+    department = models.ForeignKey("auth.Group", null=True, blank=True, on_delete=models.PROTECT,
+                                   related_name="rag_department_folders", verbose_name="Dział")
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='rag_folders')
     # Ścieżka względna względem RAG_SYNC_ROOT; nigdy bezpośrednia ścieżka z formularza.
     relative_path = models.CharField(max_length=300)
@@ -69,6 +75,7 @@ class AnswerCache(models.Model):
 
 
 class QueryLog(models.Model):
+    acl_scope = models.CharField(max_length=64, blank=True, default='', db_index=True)
     request_key = models.CharField(max_length=64, null=True, blank=True, db_index=True)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='rag_queries')
     question = models.TextField()
@@ -295,6 +302,7 @@ class SharedCloudAIConfiguration(models.Model):
         super().save(*args, **kwargs)
 
 class IndexingJob(models.Model):
+    acl_scope = models.CharField(max_length=64, blank=True, default='', db_index=True)
     """Historia uruchomień indeksowania z poziomu przeglądarki.
 
     Tylko jeden aktywny proces na użytkownika; praca trwa w osobnym
@@ -327,3 +335,91 @@ class IndexingJob(models.Model):
 
     def __str__(self):
         return f'Indeksowanie #{self.pk} ({self.get_status_display()})'
+
+
+class KnowledgeReview(models.Model):
+    document = models.OneToOneField(Document, on_delete=models.CASCADE, related_name='knowledge_review')
+    source_hash = models.CharField(max_length=64)
+    original = models.TextField()
+    draft = models.TextField()
+    report = models.JSONField(default=dict)
+    history = models.JSONField(default=list)
+    approved_hash = models.CharField(max_length=64, blank=True)
+    validated_hash = models.CharField(max_length=64, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class KnowledgeReviewConfiguration(models.Model):
+    """Singleton, managed by the superuser in Django admin."""
+    from django.core.validators import MinValueValidator, MaxValueValidator
+    max_auto_cycles = models.PositiveSmallIntegerField(default=3, validators=[MinValueValidator(1), MaxValueValidator(10)], verbose_name='Limit automatycznych cykli scalania')
+    optional_suggestions = models.BooleanField(default=False, verbose_name='Pokazuj opcjonalne sugestie przy pierwszej analizie')
+    indexing_mode = models.CharField(max_length=16, default='manual', choices=[('manual', 'Ręczne'), ('auto', 'Automatycznie po zatwierdzeniu'), ('scheduled', 'Zewnętrzny harmonogram')], verbose_name='Tryb indeksowania')
+    indexing_batch_size = models.PositiveSmallIntegerField(default=10, validators=[MinValueValidator(1), MaxValueValidator(20)], verbose_name='Limit dokumentów w zadaniu')
+
+    class Meta:
+        verbose_name = 'Konfiguracja analizy wiedzy'
+        verbose_name_plural = 'Konfiguracja analizy wiedzy'
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name='kqg_configuration_singleton')]
+
+    def __str__(self):
+        return 'Knowledge Quality Gate'
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
+class EmbeddingCacheEntry(models.Model):
+    key = models.CharField(max_length=64, primary_key=True, serialize=False)
+    scope = models.CharField(max_length=64, db_index=True)
+    signature = models.CharField(max_length=64, db_index=True)
+    vector = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = 'Wektor cache embeddingów'
+        verbose_name_plural = 'Wektory cache embeddingów'
+
+
+class DepartmentCloudPolicy(models.Model):
+    """Independent, fail-closed RAG cloud permission; KQG may be restricted here."""
+    department = models.OneToOneField('auth.Group', on_delete=models.CASCADE,
+                                      related_name='rag_cloud_policy', verbose_name='Dział')
+    allow_rag = models.BooleanField(default=False, verbose_name='Zezwól na OpenAI w RAG',
+        help_text='Zezwalaj tylko, jeśli cała wiedza działu jest dopuszczona do chmury. Nadal wymagane są ACL, profil OpenAI i zgoda przy pytaniu.')
+    allow_retry = models.BooleanField(default=False, verbose_name='Zezwól na jedno ponowienie OpenAI',
+        help_text='Opcjonalna korekta odpowiedzi przy ostrzeżeniach. Może zwiększyć koszt.')
+    block_kqg = models.BooleanField(default=False, verbose_name='Zablokuj chmurę KQG',
+        help_text='Dodatkowy zakaz. Lista KQG_CLOUD_DEPARTMENTS pozostaje nadrzędnym ograniczeniem.')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Polityka chmurowa działu'
+        verbose_name_plural = 'Polityki chmurowe działów'
+        ordering = ['department__name']
+
+    def __str__(self):
+        return self.department.name
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        from .department_acl import DEPARTMENTS
+        if self.department_id and self.department.name not in DEPARTMENTS:
+            raise ValidationError({'department': 'Wybierz obsługiwany dział.'})
+        if self.allow_retry and not self.allow_rag:
+            raise ValidationError({'allow_retry': 'Ponowienie wymaga zezwolenia na RAG.'})
+
+
+class BenchmarkRun(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    started = models.DateTimeField(auto_now_add=True)
+    label = models.CharField(max_length=80)
+    suite = models.CharField(max_length=64, db_index=True)
+    corpus = models.CharField(max_length=64)
+    config = models.JSONField(default=dict)
+    cases = models.JSONField(default=list)
+    rows = models.JSONField(default=list)
+    state = models.CharField(max_length=16, default='running')
+    baseline = models.PositiveIntegerField(null=True)

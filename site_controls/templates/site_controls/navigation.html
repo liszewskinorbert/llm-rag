@@ -1,0 +1,17 @@
+{# # cpu_rag department ACL v1 #}
+<style>
+.rag-nav {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;margin:0 0 1.2rem;padding:.65rem;background:#fff;border:1px solid #dfe7ef;border-radius:12px}
+.rag-nav a {display:inline-flex;padding:.55rem .75rem;border-radius:8px;color:#17243b;text-decoration:none;font-weight:600;line-height:1.35}
+.rag-nav a:hover,.rag-nav a:focus-visible {background:#e8f0fb;outline:2px solid #3263bb;outline-offset:1px}
+.rag-nav a[aria-current=page] {background:#214d9c;color:#fff}
+.rag-nav .rag-nav-admin {margin-inline-start:auto}
+</style>
+<nav class="rag-nav" aria-label="Menu aplikacji">
+  <a href="{% url 'home' %}"{% if rag_site_route == 'home' %} aria-current="page"{% endif %}>Pytania</a>
+  <a href="{% url 'documents' %}"{% if rag_site_route == 'documents' %} aria-current="page"{% endif %}>Dokumenty</a>
+  <a href="{% url 'history' %}"{% if rag_site_route == 'history' %} aria-current="page"{% endif %}>Archiwum</a>
+  <a href="{% url 'statistics' %}#rag-folders"{% if rag_site_route == 'statistics' and not rag_site.stats %} aria-current="page"{% endif %}>Foldery</a>
+  {% if rag_site.stats %}<a href="{% url 'statistics' %}#rag-stats"{% if rag_site_route == 'statistics' %} aria-current="page"{% endif %}>Statystyki</a>{% endif %}
+  {% if rag_site.quality_lab %}<a href="{% url 'quality_dashboard' %}"{% if rag_site_route == 'quality_dashboard' %} aria-current="page"{% endif %}>Panel jakości</a>{% endif %}
+  {% if request.user.is_superuser %}<a class="rag-nav-admin" href="{% url 'admin:index' %}">Administracja</a>{% endif %}
+</nav>

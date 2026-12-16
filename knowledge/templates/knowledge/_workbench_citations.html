@@ -1,0 +1,58 @@
+<script>
+(() => {
+  const box = document.getElementById('rag-workbench');
+  if (!box) return;
+  const form = box.querySelector('#ask-form');
+  const submit = box.querySelector('#ask-submit');
+  if (form && submit) {
+    form.addEventListener('submit', () => {
+      submit.disabled = true;
+      submit.textContent = 'Opracowywanie odpowiedzi…';
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) {
+        submit.disabled = false;
+        submit.textContent = 'Znajdź i opracuj odpowiedź';
+      }
+    });
+  }
+  const answer = box.querySelector('#rag-answer-text');
+  if (!answer) return;
+  const sources = new Map(Array.from(box.querySelectorAll('.rag-wb-source[id]')).map((item) => [item.id, item]));
+  const walker = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => node.parentElement.closest('code,pre,a')
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const raw = node.nodeValue;
+    const citations = /\[(\d{1,8})\]/g;
+    const backticks = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
+    const code = Array.from(raw.matchAll(backticks), (m) => [m.index, m.index + m[0].length]);
+    const fragment = document.createDocumentFragment();
+    let prev = 0;
+    for (const match of raw.matchAll(citations)) {
+      const item = sources.get('rag-source-' + match[1]);
+      if (!item || code.some(([start, end]) => match.index >= start && match.index < end)) continue;
+      fragment.append(document.createTextNode(raw.slice(prev, match.index)));
+      const a = document.createElement('a');
+      a.href = '#' + item.id;
+      a.className = 'rag-wb-cite';
+      a.textContent = match[0];
+      a.setAttribute('aria-label', 'Otwórz źródło ' + match[1]);
+      a.addEventListener('click', () => {
+        item.open = true;
+        item.querySelector('summary')?.focus({preventScroll: true});
+      });
+      fragment.append(a);
+      prev = match.index + match[0].length;
+    }
+    if (!prev) continue;
+    fragment.append(document.createTextNode(raw.slice(prev)));
+    node.replaceWith(fragment);
+  }
+  const direct = sources.get(window.location.hash.slice(1));
+  if (direct) direct.open = true;
+})();
+</script>

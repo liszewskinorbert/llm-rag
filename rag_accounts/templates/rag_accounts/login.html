@@ -1,0 +1,33 @@
+{% extends "rag_accounts/base.html" %}
+{% block title %}Logowanie{% endblock %}
+{% block content %}
+  <h1>Zaloguj się</h1>
+  <p class="muted">Wejdź do swojej bazy wiedzy.</p>
+  {% if form.errors %}<div class="notice" role="alert">Nie udało się zalogować. Sprawdź nazwę użytkownika i hasło.</div>{% endif %}
+  <form method="post">
+    {% csrf_token %}
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <div class="field">{{ form.username.label_tag }}{{ form.username }}{{ form.username.errors }}</div>
+    <div class="field">{{ form.password.label_tag }}
+      <div class="pw">{{ form.password }}<button type="button" class="password-toggle" data-field="{{ form.password.id_for_label }}" aria-controls="{{ form.password.id_for_label }}" aria-label="Pokaż hasło" aria-pressed="false" hidden>Pokaż</button></div>
+      {{ form.password.errors }}
+    </div>
+    <button class="primary" type="submit">Zaloguj się</button>
+  </form>
+  <p class="foot"><a href="{% url 'password_reset' %}">Nie pamiętasz hasła?</a></p>
+{% endblock %}
+{% block scripts %}
+<script>
+for(const button of document.querySelectorAll('.password-toggle')){
+  const input=document.getElementById(button.dataset.field);
+  if(!input) continue;
+  button.hidden=false;
+  button.addEventListener('click',()=>{
+    const show=input.type==='password';
+    input.type=show?'text':'password';
+    button.setAttribute('aria-pressed',String(show));
+    button.textContent=show?'Ukryj':'Pokaż';
+  });
+}
+</script>
+{% endblock %}

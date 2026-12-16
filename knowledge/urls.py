@@ -21,3 +21,17 @@ urlpatterns += [
     path('quality/', views.quality_dashboard, name='quality_dashboard'),
     path('quality/add/', views.quality_add_case, name='quality_add_case'),
 ]
+
+# cpu_rag: osobna biblioteka dokumentów
+from . import workbench_documents
+urlpatterns += [
+    path('documents/', workbench_documents.documents, name='documents'),
+    path('documents/upload/', workbench_documents.documents_upload, name='documents_upload'),
+    path('documents/start/', workbench_documents.documents_start, name='documents_start'),
+    path('documents/status/', workbench_documents.documents_status, name='documents_status'),
+    path('documents/<int:pk>/retry/', workbench_documents.documents_retry, name='documents_retry'),
+    path('documents/<int:pk>/delete/', workbench_documents.documents_delete, name='documents_delete'),
+]
+
+from .review_views import review_document
+urlpatterns += [path('documents/<int:pk>/review/', review_document, name='review_document')]

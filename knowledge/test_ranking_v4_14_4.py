@@ -1,12 +1,6 @@
-import importlib.util
 import unittest
 from types import SimpleNamespace
-from pathlib import Path
-
-spec = importlib.util.spec_from_file_location('ranking', Path(__file__).with_name('ranking_v4_14_4.py'))
-ranking = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ranking)
-
+from . import ranking
 
 def make_chunks(doc_id=2, name='Edyta_Drypa', n=6):
     sections = [

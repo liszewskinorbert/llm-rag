@@ -1,0 +1,80 @@
+{% include "knowledge/_theme_tokens.html" %}
+<style id="cpu-rag-theme-admin-v416">
+html:root,html[data-theme="light"],html[data-theme="dark"],html[data-theme="auto"] {
+  color-scheme:dark;
+  --primary:#213852;
+  --secondary:#192c44;
+  --accent:var(--rag-accent);
+  --primary-fg:var(--rag-text);
+  --body-fg:var(--rag-text);
+  --body-bg:var(--rag-bg);
+  --body-quiet-color:var(--rag-muted);
+  --body-medium-color:var(--rag-muted);
+  --body-loud-color:var(--rag-text);
+  --header-color:var(--rag-accent);
+  --header-branding-color:var(--rag-accent);
+  --header-bg:var(--rag-panel);
+  --header-link-color:var(--rag-text);
+  --breadcrumbs-fg:var(--rag-muted);
+  --breadcrumbs-link-fg:var(--rag-accent);
+  --breadcrumbs-bg:#17263d;
+  --link-fg:var(--rag-accent);
+  --link-hover-color:var(--rag-accent-hover);
+  --link-selected-fg:var(--rag-accent);
+  --hairline-color:var(--rag-border);
+  --border-color:var(--rag-border);
+  --error-fg:var(--rag-danger);
+  --message-success-bg:#193d36;
+  --message-warning-bg:#413622;
+  --message-error-bg:#432a36;
+  --darkened-bg:var(--rag-input);
+  --selected-bg:#192a43;
+  --selected-row:#22453f;
+  --button-fg:var(--rag-text);
+  --button-bg:#254461;
+  --button-hover-bg:#355979;
+  --default-button-fg:var(--rag-ink);
+  --default-button-bg:var(--rag-accent);
+  --default-button-hover-bg:var(--rag-accent-hover);
+  --close-button-bg:#33465d;
+  --close-button-hover-bg:#42617e;
+  --delete-button-bg:#963f49;
+  --delete-button-hover-bg:#ac4856;
+  --object-tools-fg:var(--rag-text);
+  --object-tools-bg:#254461;
+  --object-tools-hover-bg:#355979;
+  --font-family-primary:var(--rag-font);
+}
+body,body.login {background:var(--rag-gradient);min-height:100vh}
+#header {border-bottom:1px solid var(--rag-border);background:var(--rag-panel)}
+#site-name, #site-name a:link, #site-name a:visited {color:var(--rag-accent);font-weight:720;letter-spacing:-.02em}
+#user-tools {letter-spacing:.03em}
+#user-tools :is(a,button):focus-visible,body :focus-visible {outline:2px solid var(--rag-focus);outline-offset:2px}
+#user-tools .theme-toggle,.theme-toggle {display:none}
+#nav-sidebar, #nav-sidebar .module {background:var(--rag-panel)}
+#nav-sidebar .current-model {background:var(--rag-raised)}
+#nav-filter {background:var(--rag-input);color:var(--rag-text);border-color:var(--rag-border)}
+.module, .inline-group, .submit-row, #toolbar, .paginator {background:var(--rag-panel);border-color:var(--rag-border)}
+.module :is(h2,caption),.inline-group h2 {background:#213852;color:var(--rag-text)}
+#content-related,.dashboard #content-related {background:var(--rag-panel);border:1px solid var(--rag-border);border-radius:12px}
+#changelist-filter {background:var(--rag-panel);border:1px solid var(--rag-border);border-radius:12px}
+#changelist-filter h2 {background:#213852;border-radius:12px 12px 0 0}
+#content :is(input[type=text],input[type=password],input[type=email],input[type=number],input[type=url],input[type=search],textarea,select) {
+  color:var(--rag-text);background:var(--rag-input);border-color:var(--rag-border);border-radius:7px;
+}
+#content :is(input[type=checkbox],input[type=radio]) {accent-color:var(--rag-accent)}
+#content .submit-row input.default,#content input[type=submit].default,#content button.default {
+  background:var(--rag-accent);color:var(--rag-ink);font-weight:680;
+}
+#content .submit-row input.default:hover,#content input[type=submit].default:hover,#content button.default:hover {
+  background:var(--rag-accent-hover);color:var(--rag-ink)
+}
+#content :is(.button,input[type=submit],button) {border-radius:8px}
+#content .ai-diagnostics .fail {color:var(--rag-danger)}
+#content .ai-diagnostics .ok {color:var(--rag-accent)}
+#content :is(.errornote,ul.errorlist li) {color:var(--rag-danger)}
+body.login #container {background:var(--rag-panel);border:1px solid var(--rag-border);border-radius:var(--rag-radius);width:min(calc(100% - 24px), 30rem);overflow:hidden}
+body.login #header {border-bottom:1px solid var(--rag-border)}
+body.login #content {padding:24px}
+body.login #content input[type=submit] {background:var(--rag-accent);color:var(--rag-ink);font-weight:680}
+</style>

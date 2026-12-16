@@ -6,8 +6,21 @@ db.sqlite3
 media/
 .pytest_cache/
 
-*.sqlite3
-*.sqlite3-*
-credential.key
-/.vscode/
-/Microsoft/
+/secret/
+
+.env.*
+!.env.example
+*.sqlite3*
+*.db
+*.log
+*.key
+*.pem
+*.bak
+*.pre[0-9]*
+*backup*/
+*_backup*.py
+departments/
+.idea/
+.vscode/
+venv/
+*.zip

@@ -1,0 +1,17 @@
+{% extends "rag_accounts/base.html" %}
+{% block title %}Odzyskiwanie hasła{% endblock %}
+{% block content %}
+  <h1>Odzyskiwanie hasła</h1>
+  {% if recovery_ready %}
+    <p class="muted">Podaj adres e-mail zapisany na Twoim koncie.</p>
+    <form method="post">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      <div class="field">{{ form.email.label_tag }}{{ form.email }}{{ form.email.errors }}</div>
+      <button class="primary" type="submit">Wyślij link do zmiany hasła</button>
+    </form>
+  {% else %}
+    <p class="notice">Odzyskiwanie przez e-mail nie jest jeszcze skonfigurowane. Skontaktuj się z administratorem aplikacji.</p>
+  {% endif %}
+  <p class="foot"><a href="{% url 'login' %}">Wróć do logowania</a></p>
+{% endblock %}

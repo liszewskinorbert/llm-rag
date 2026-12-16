@@ -15,7 +15,7 @@ def evaluate_case(case, run_id=None):
     run_id = run_id or uuid.uuid4()
     start = time.perf_counter()
     try:
-        answer, sources, diagnostics = ask_with_diagnostics(case.owner, case.question)
+        answer, sources, diagnostics = ask_with_diagnostics(case.owner, case.question, bypass_cache=True, evaluation=True)
         error = ''
     except Exception as exc:
         answer, sources, diagnostics, error = '', [], {}, str(exc)[:1000]

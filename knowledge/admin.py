@@ -1,4 +1,6 @@
+# cpu_rag department ACL v1
 from django.contrib import admin
+from .department_acl import DEPARTMENTS
 
 class PolishLabelsMixin:
     def get_form(self, request, obj=None, change=False, **kwargs):
@@ -22,9 +24,17 @@ class PolishLabelsMixin:
 from .models import Document, Chunk
 @admin.register(Document)
 class DocumentAdmin(PolishLabelsMixin, admin.ModelAdmin):
-    list_display = ('filename', 'owner', 'status', 'chunk_count', 'uploaded_at')
+    list_display = ('filename', 'owner', 'department', 'status', 'chunk_count', 'uploaded_at')
+    def has_add_permission(self, request):
+        return False  # Upload only via the department-aware application.
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'department':
+            from django.contrib.auth.models import Group
+            kwargs['queryset'] = Group.objects.filter(name__in=DEPARTMENTS)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
     list_filter = ('status',)
-    readonly_fields = ('filename', 'owner', 'status', 'chunk_count', 'embedding_model', 'error')
+    readonly_fields = ('filename', 'owner', 'status', 'chunk_count', 'embedding_model', 'error', 'file', 'source_folder', 'source_relative_path', 'source_sha256', 'normalized_text', 'index_revision', 'parser_version', 'indexed_at')
 @admin.register(Chunk)
 class ChunkAdmin(PolishLabelsMixin, admin.ModelAdmin):
     list_display = ('document', 'position')
@@ -38,7 +48,10 @@ class QueryLogAdmin(PolishLabelsMixin, admin.ModelAdmin):
 
 @admin.register(FolderSource)
 class FolderSourceAdmin(PolishLabelsMixin, admin.ModelAdmin):
-    list_display = ('owner','relative_path','enabled','last_sync')
+    list_display = ('owner','department','relative_path','enabled','last_sync')
+    def has_add_permission(self, request):
+        return False  # Configure under Foldery; validates disk paths.
+    readonly_fields = ('owner','department','relative_path','recursive','last_sync','last_error')
 
 @admin.register(AnswerCache)
 class AnswerCacheAdmin(PolishLabelsMixin, admin.ModelAdmin):
@@ -354,3 +367,65 @@ class ProtectedLocalAIAdmin(admin.ModelAdmin):
             'config':cfg, 'result':result,'error':error,
             'change_url':reverse('admin:knowledge_aiconfiguration_change',args=[1]),
         })
+
+
+from .models import KnowledgeReviewConfiguration
+
+@admin.register(KnowledgeReviewConfiguration)
+class KnowledgeReviewConfigurationAdmin(admin.ModelAdmin):
+    list_display = ('__str__', 'max_auto_cycles', 'optional_suggestions', 'indexing_mode', 'indexing_batch_size')
+    def has_add_permission(self, request):
+        return request.user.is_superuser and not KnowledgeReviewConfiguration.objects.exists()
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+from .models import DepartmentCloudPolicy
+
+
+@admin.register(DepartmentCloudPolicy)
+class DepartmentCloudPolicyAdmin(admin.ModelAdmin):
+    list_display = ('department', 'allow_rag', 'allow_retry', 'kqg_effective', 'updated_at')
+    list_filter = ('allow_rag', 'allow_retry', 'block_kqg')
+    readonly_fields = ('kqg_effective', 'updated_at')
+    fields = ('department', 'allow_rag', 'allow_retry', 'block_kqg', 'kqg_effective', 'updated_at')
+
+    def _allowed(self, request):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_module_permission(self, request):
+        return self._allowed(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_add_permission(self, request):
+        return self._allowed(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('department').filter(department__name__in=DEPARTMENTS) if self._allowed(request) else super().get_queryset(request).none()
+
+    def get_readonly_fields(self, request, obj=None):
+        # Do not transfer an existing approval to a different department.
+        return (*self.readonly_fields, 'department') if obj else self.readonly_fields
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'department':
+            from django.contrib.auth.models import Group
+            kwargs['queryset'] = Group.objects.filter(name__in=DEPARTMENTS)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    @admin.display(description='KQG: efektywna zgoda', boolean=True)
+    def kqg_effective(self, obj):
+        from django.conf import settings
+        if not obj or not obj.department_id:
+            return False
+        return not obj.block_kqg and obj.department.name in getattr(settings, 'KQG_CLOUD_DEPARTMENTS', ())

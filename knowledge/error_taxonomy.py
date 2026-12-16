@@ -1,0 +1,21 @@
+"""Stable diagnostic codes; signals are not semantic ground truth."""
+TAXONOMY = {
+    'E001': ('Wyszukiwanie', 'Nie odnaleziono dokumentu w zarejestrowanych kandydatach', 'Sprawdź indeks, embeddingi i ranking.'),
+    'E002': ('Wyszukiwanie', 'Nie odnaleziono wzorcowego fragmentu', 'Sprawdź chunking i ranking.'),
+    'E003': ('Kontekst', 'Brak wymaganego źródła lub wzorca w kontekście', 'Sprawdź selekcję, limity i kompaktowanie.'),
+    'E004': ('Odpowiedź', 'Brak oczekiwanych elementów odpowiedzi', 'Sprawdź kompletność odpowiedzi i wzorzec.'),
+    'E005': ('Odpowiedź', 'Odpowiedź wymaga weryfikacji', 'Porównaj odpowiedź ze źródłem.'),
+    'E006': ('Odpowiedź', 'Podejrzane liczby lub kody spoza kontekstu', 'Zweryfikuj wartości ze źródłami.'),
+    'E007': ('Cytowania', 'Niepoprawne lub niezgodne cytowanie', 'Sprawdź przypisy i cytowane fragmenty.'),
+    'E008': ('Cytowania', 'Brak wymaganego przypisu', 'Sprawdź format odpowiedzi.'),
+    'E009': ('Odmowa', 'Możliwa nieuzasadniona odmowa', 'Sprawdź pytanie i dostępny kontekst.'),
+    'E010': ('Odmowa', 'Nie rozpoznano wymaganej odmowy', 'Sprawdź reguły odmowy i treść odpowiedzi.'),
+    'E011': ('Generowanie', 'Limit generowania', 'Sprawdź limit tokenów i długość odpowiedzi.'),
+    'E012': ('Wykonanie', 'Błąd wykonania lub brak wyniku dostawcy', 'Sprawdź logi, dostępność modelu i konfigurację.'),
+    'E013': ('Interpretacja', 'Niezgodność oczekiwanej i wykrytej intencji', 'Sprawdź klasyfikator pytania.'),
+    'E014': ('Bezpieczeństwo', 'Odmowa dostępu lub sygnał ACL', 'Sprawdź uprawnienia; odmowa nie oznacza wycieku.'),
+    'E015': ('Odpowiedź', 'Możliwe zaprzeczenie wzorcowi', 'Zweryfikuj znaczenie i negację.'),
+    'E016': ('Wykonanie', 'Przekroczony limit czasu', 'Sprawdź opóźnienie usług i timeout.'),
+    'E017': ('Konfiguracja', 'Niezgodność konfiguracji lub dostawcy', 'Sprawdź model, politykę i trasowanie.'),
+    'E018': ('Odpowiedź', 'Niepoprawny format lub kolejność', 'Sprawdź schemat i kolejność kroków.'),
+}

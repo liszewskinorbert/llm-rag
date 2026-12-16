@@ -1,7 +1,8 @@
+# cpu_rag department ACL v1
 """Indeksowanie dokumentów z konsoli lub z przycisku w przeglądarce.
 
 CLI bez --owner zachowuje dotychczasowe działanie. Tryb z job-id
-obsługuje wyłącznie dokumenty właściciela zadania.
+obsługuje dokumenty dostępne do indeksowania dla właściciela zadania.
 """
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -20,12 +21,18 @@ class Command(BaseCommand):
         parser.add_argument('--owner', type=int, default=None, help='Ogranicz do dokumentów tego użytkownika')
         parser.add_argument('--job-id', type=int, default=None, help='Zadanie uruchomione z panelu')
 
+        parser.add_argument('--document-id', type=int, default=None, help='Tylko wskazany dokument z zadania')
+
     def handle(self, *args, **options):
         limit = options['limit']
         if not 1 <= limit <= 100:
             raise CommandError('Limit musi być w zakresie 1..100.')
         owner_id = options['owner']
         job_id = options['job_id']
+        document_id = options.get('document_id')
+        if document_id is not None and (owner_id is None or job_id is None
+                or options.get('reindex_all') or options.get('reindex_old')):
+            raise CommandError('--document-id wymaga zadania właściciela i nie łączy się z reindeksowaniem.')
         job = None
         if job_id is not None:
             if owner_id is None:
@@ -40,9 +47,22 @@ class Command(BaseCommand):
             limit = job.limit
 
         try:
-            scope = Document.objects.all()
+            from knowledge.department_acl import scope_token
+            from knowledge.indexing_queue import eligible_documents
+            scope = Document.objects.filter(department__isnull=False)
             if owner_id is not None:
-                scope = scope.filter(owner_id=owner_id)
+                from django.contrib.auth import get_user_model
+                account = get_user_model().objects.filter(pk=owner_id, is_active=True).first()
+                if account is None:
+                    raise CommandError('Brak aktywnego właściciela.')
+                if job is not None and job.acl_scope != scope_token(account):
+                    raise CommandError('Zmieniły się uprawnienia właściciela zadania.')
+                scope = eligible_documents(account)
+                # Explicit CLI --owner without a web job keeps its owner-only meaning.
+                if job is None:
+                    scope = scope.filter(owner_id=owner_id)
+            if document_id is not None:
+                scope = scope.filter(pk=document_id)
             if options['reindex_all']:
                 count = scope.filter(status='ready').update(status='pending')
                 self.stdout.write(f'Do ponownego indeksowania wszystkich dokumentów: {count}')
@@ -50,26 +70,36 @@ class Command(BaseCommand):
                 from knowledge.ingestion import PARSER_VERSION
                 count = scope.filter(status='ready', parser_version__lt=PARSER_VERSION).update(status='pending')
                 self.stdout.write(f'Do ponownego indeksowania: {count}')
-            if job is not None and job.retry_failed:
-                # Ponowienie odbywa się WYŁĄCZNIE po świadomym zaznaczeniu checkboxa.
-                count = scope.filter(status='failed').update(status='pending', error='')
-                self.stdout.write(f'Ponowiono błędne dokumenty: {count}')
-
-            pks = list(scope.filter(status='pending').order_by('pk').values_list('pk', flat=True)[:limit])
+            # Tylko wybrana partia może zmienić status. Zachowaj błąd poza limitem.
+            states = ('pending', 'failed') if job is not None and job.retry_failed else ('pending',)
+            batch = list(scope.filter(status__in=states).order_by('pk').values_list('pk', 'status')[:limit])
             if job is not None:
-                IndexingJob.objects.filter(pk=job.pk).update(total=len(pks))
+                IndexingJob.objects.filter(pk=job.pk).update(total=len(batch))
             successes, failures, errors = 0, 0, []
-            for pk in pks:
+            for pk, previous_status in batch:
+                if job is not None:
+                    fresh_account = get_user_model().objects.filter(pk=owner_id, is_active=True).first()
+                    if (fresh_account is None or scope_token(fresh_account) != job.acl_scope
+                            or fresh_account.is_superuser != account.is_superuser):
+                        raise CommandError('Zmieniły się uprawnienia właściciela zadania.')
                 # Zabezpieczenie przed przetworzeniem tego samego dokumentu
                 # przez dwa równoczesne procesy.
-                if not Document.objects.filter(pk=pk, status='pending').update(status='processing'):
+                if not scope.filter(pk=pk, status=previous_status).update(status='processing', error=''):
+                    if job is not None:
+                        from django.db.models import F
+                        IndexingJob.objects.filter(pk=job.pk).update(total=F('total')-1)
                     continue
                 doc = Document.objects.get(pk=pk)
                 try:
                     index_document(doc)
+                    doc.refresh_from_db()
+                    if doc.status != 'ready':
+                        raise RuntimeError('Indeksator nie zakończył dokumentu w stanie ready.')
                     successes += 1
                     self.stdout.write(self.style.SUCCESS(f'OK {pk}: {doc.filename} ({doc.chunk_count} fragmentów)'))
                 except Exception as exc:
+                    # Do not overwrite a KQG rejection (review) or an already recorded failure.
+                    Document.objects.filter(pk=pk, status='processing').update(status='failed', error='Indeksowanie nie powiodło się.')
                     failures += 1
                     errors.append(f'{doc.filename}: {str(exc)[:300]}')
                     self.stderr.write(f'BŁĄD {pk}: {exc}')
