@@ -6,7 +6,7 @@ from knowledge.benchmark import (BenchmarkRun, canonical_hash, snapshot, generat
 
 
 class Command(BaseCommand):
-    help = 'Testy RAG 4.19.5.2. Domyślnie lokalnie, poza historią pytań.'
+    help = 'Testy RAG 4.19.5.4. Domyślnie lokalnie, poza historią pytań.'
 
     def add_arguments(self, parser):
         parser.add_argument('--user', required=True)
@@ -24,8 +24,10 @@ class Command(BaseCommand):
         parser.add_argument('--retry-errors',action='store_true',help='Ponów tylko brakujące metryki tego samego pomiaru.')
         parser.add_argument('--case-no',type=int,action='append',help='Numer próby DeepEval od 1, można podać wielokrotnie.')
         parser.add_argument('--rescore',action='store_true',help='Ponów także ukończone oceny DeepEval')
+        parser.add_argument('--robustness',action='store_true',help='Wygeneruj warianty językowe maksymalnie 20 pytań. Limit dotyczy oryginałów.')
+        parser.add_argument('--morfeusz',choices=('on','off'),help='Włącz lub wyłącz lematyzację BM25 dla tej serii.')
         parser.add_argument('--ranx', action='store_true', help='Zweryfikuj ranking w opcjonalnej bibliotece ranx.')
-        parser.add_argument('--label',default='4.19.5.2')
+        parser.add_argument('--label',default='4.19.5.4')
         parser.add_argument('--preview',action='store_true')
         parser.add_argument('--retrieval-only', action='store_true',
                             help='Tylko lokalne embeddingi i ranking, bez generowania odpowiedzi.')
@@ -47,6 +49,18 @@ class Command(BaseCommand):
             self.stdout.write(' | '.join(f'{name}={value:.5f}' for name,value in metrics.items()))
 
     def handle(self,*args,**opt):
+        from knowledge.morphology import mode, state
+        if opt['robustness'] and (opt['deepeval'] is not None or opt['score_run'] is not None or opt['gaps'] or opt['demo']):
+            raise CommandError('Wybierz pytania naturalne, --manual albo --repeat ID.')
+        switch = opt['morfeusz']
+        if switch and (opt['deepeval'] is not None or opt['score_run'] is not None):
+            raise CommandError('Morfeusz wymaga nowego wyszukiwania. Użyj --repeat ID.')
+        with mode(switch):
+            if switch == 'on' and state()[0] is None:
+                raise CommandError('Brak Morfeusza 2. Uruchom python -m pip install -r requirements-morfeusz2.txt')
+            return self._run_series(opt)
+
+    def _run_series(self,opt):
         def account():
             user = get_user_model().objects.filter(username=opt['user'],is_active=True,
                                                     is_superuser=True,is_staff=True).first()
@@ -77,9 +91,14 @@ class Command(BaseCommand):
         if opt['ranx'] and (not retrieval or opt['preview']):
             raise CommandError('Użyj --ranx z --retrieval-only lub --score-run ID bez podglądu.')
         limit = opt['limit'] if opt['limit'] is not None else (200 if opt['demo'] or opt['manual'] or opt['gaps'] else 20)
+        if opt['robustness']:
+            limit = opt['limit'] if opt['limit'] is not None else 20
+            if limit>20:
+                raise CommandError('Maksymalnie 20 pytań bazowych.')
         if not 1 <= limit <= 200:
             raise CommandError('Limit 1–200.')
         docs, corpus, config = snapshot(user)
+        self.stdout.write('BM25 · '+config['morfeusz2'])
         if not docs.exists():
             raise CommandError('Brak gotowych dokumentów dla bieżącego modelu embeddingów.')
         base = None
@@ -110,17 +129,27 @@ class Command(BaseCommand):
         allowed = set(docs.values_list('pk',flat=True))
         if any(c['doc'] and c['doc'] not in allowed for c in cases):
             raise CommandError('Oczekiwane źródło nie jest gotowe.')
+        if opt['robustness']:
+            from knowledge.robustness import expand
+            count = min(limit,len(cases))
+            try:
+                cases = expand(cases[:count])
+            except ValueError as exc:
+                raise CommandError(str(exc)) from exc
+            base = None  # Compare only runs that contain the same variants.
+            self.stdout.write(f'Odporność językowa · oryginały {count} · warianty {len(cases)-count}')
         model = config['embedding'] if retrieval else config['model']
         self.stdout.write(f"Liczba pytań: {len(cases)}. Model lokalny: {model}")
         if opt['preview']:
             for i,c in enumerate(cases,1):
-                self.stdout.write(f"{i}. {c['q']} → {c['terms']} (dok. {c['doc']})")
+                tag = f"[{c['category']} · {c['family']}] " if c.get('variant') else ''
+                self.stdout.write(f"{i}. {tag}{c['q']} → {c['terms']} (dok. {c['doc']})")
                 if c.get('evidence'):
                     self.stdout.write('   '+c['evidence'])
             return
         if opt['fail_on_regression'] and not base:
             raise CommandError('Wskaż serię odniesienia przez --repeat ID.')
-        config.update(version='4.19.5.2',mode=MODE if retrieval else 'OpenAI' if opt['openai'] else 'Ollama')
+        config.update(version='4.19.5.4',mode=MODE if retrieval else 'OpenAI' if opt['openai'] else 'Ollama')
         run = BenchmarkRun.objects.create(owner=user,label=opt['label'][:80],cases=cases,
             suite=canonical_hash([MODE, cases] if retrieval else cases),corpus=corpus,config=config)
         base = base or previous(run)
@@ -164,6 +193,10 @@ class Command(BaseCommand):
             from knowledge.audit41941 import summary_line
             self.stdout.write(summary_line(run.rows))
         diff = compare(run,base)
+        if cases[0].get('variant'):
+            from knowledge.robustness import lines as language_lines
+            for line in language_lines(run.rows,base.rows if diff else ()):
+                self.stdout.write(line)
         if diff and retrieval:
             from knowledge.retrieval_metrics import comparison
             for group in comparison(run.rows, base.rows):

@@ -1,3 +1,4 @@
+from . import robustness
 from . import deep4195 as deep
 from .audit41941 import metrics, summary_line
 from .retrieval_metrics import EXTRA, extra_fields, comparison
@@ -44,6 +45,10 @@ def lab(request):
     except Exception:
         context['index_unknown'] = True
     stats = summary(run)
+    if run.cases and run.cases[0].get('variant'):
+        paired = run.state=='done' and compare(run,base)
+        context['language_groups']=robustness.report(run.rows,base.rows if paired else ())
+        context['language_total']=sum(c.get('variant')=='original' for c in run.cases)
     if run.config.get('mode') == MODE:
         diff = compare(run, base) if run.state == 'done' else None
         return dict(context, run419=run, stats419=stats, retrieval419=report(run.rows),
@@ -75,6 +80,9 @@ def export_csv(run):
     retrieval = run.config.get('mode') == MODE
     if retrieval:
         fields = ['q', 'doc', 'ref_chunk', 'elapsed', 'error', 'doc_ids', 'chunk_ids', 'context_ids'] + COLUMNS + EXTRA
+    if run.cases and run.cases[0].get('variant'):
+        fields += ['family','variant','category','original_q','ok']
+        fields = list(dict.fromkeys(fields))
     w.writerow(['seria','wersja']+fields+([] if retrieval else ['diagnostic_codes','diagnostic_details']))
     def safe(value):
         s = '' if value is None else str(value)
@@ -146,6 +154,8 @@ def export_pdf(run):
             for name,value,n in group['scores']:
                 line(f"{name} {value}% (n={n})")
         line(f"Pokrycie fraz {s['coverage']}%   |   Przypisy {s['cite']}%   |   Średni czas {s['elapsed']} ms")
+    for summary_text in robustness.lines(run.rows):
+        line(summary_text)
     line('Automatyczne sygnały wymagają weryfikacji merytorycznej.')
     for d in s['diagnostics']:
         line(f"{d['code']} | {d['label']} | {d['count']} | {d['recommendation']}")
@@ -154,6 +164,10 @@ def export_pdf(run):
             c.showPage()
             y=page()
         y-=10
+        if r.get('variant'):
+            line(f"{r['category']} · pytanie bazowe {r['family']}",True)
+            if r['variant']!='original':
+                line(r['original_q'])
         line(f"{i}. Zadane Pytanie", True, (.06,.28,.63))
         line(r['q'], True, (.06,.28,.63))
         if run.config.get('mode') != MODE:

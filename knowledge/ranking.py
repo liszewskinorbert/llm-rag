@@ -171,11 +171,15 @@ def bm25_scores(query, chunks, k1=1.5, b=0.75):
         return []
     q = set(tokenize(query))
     tokenized = [tokenize(_text(c)) for c in chunks]
+    return _bm25(q, tokenized, k1, b)
+
+
+def _bm25(q, tokenized, k1=1.5, b=0.75):
     lengths = [len(t) for t in tokenized]
-    average = max(1.0, sum(lengths) / len(chunks))
+    average = max(1.0, sum(lengths) / len(tokenized))
     counts = [Counter(words) for words in tokenized]
     df = Counter(term for words in counts for term in words)
-    n = len(chunks)
+    n = len(tokenized)
     scores = []
     for freq, length in zip(counts, lengths):
         score = 0.0
@@ -187,6 +191,25 @@ def bm25_scores(query, chunks, k1=1.5, b=0.75):
             score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * length / average))
         scores.append(score)
     return scores
+
+
+def morphology_scores(query, chunks, transform):
+    # Score a lemma only if another surface form actually occurs. Count exact
+    # forms for document frequency too, so rare variants do not inflate IDF.
+    forms = set(tokenize(query))
+    keys = {key for word in forms if (key := transform(word))}
+    if not keys or not chunks:
+        return [0.0]*len(chunks)
+    docs, shared = [], set()
+    for chunk in chunks:
+        mapped = []
+        for word in tokenize(_text(chunk)):
+            key = transform(word)
+            if key in keys and word not in forms:
+                shared.add(key)
+            mapped.append(key)
+        docs.append(mapped)
+    return _bm25(shared, docs) if shared else [0.0]*len(chunks)
 
 
 def identifiers(text):
@@ -230,7 +253,7 @@ def _redundancy(candidate, selected):
 def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
                 min_similarity=0.35, *, min_sources=1,
                 relative_cutoff=0.50, context_char_budget=6500,
-                advanced=False, trace=None, variant_vectors=()):
+                advanced=False, trace=None, variant_vectors=(), lemma=None):
     """Return [(cosine, lexical, chunk, detail), ...] in evidence order.
 
     Candidate pooling is the union of cosine, BM25 and exact-id leaders;
@@ -261,12 +284,16 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
         expanded = bm25_scores(query_plan['variants'][1], chunks)
         # Original lexical relevance remains; expansion is only a secondary signal.
         bm25 = [a + 0.35*b for a,b in zip(bm25, expanded)]
+    morph = morphology_scores(query, chunks, lemma) if lemma and not focused_docs else [0.0]*n
+    if lemma:
+        bm25 = [a + .35*m for a,m in zip(bm25,morph)]
     # Filenames are a weak document-level hint, not content for each chunk.
     filename_match = [lexical_score(query, _filename(c)) for c in chunks]
     q_ids = identifiers(query)
     matched_ids = [q_ids & identifiers(_text(c)) for c in chunks]
     exact = [bool(s) for s in matched_ids]
-    qualified = [i for i in range(n) if (semantic[i] >= min_similarity or lex[i] > 0 or exact[i])
+    qualified = [i for i in range(n) if (semantic[i] >= min_similarity or lex[i] > 0 or exact[i]
+                      or (morph[i] > 0 and not q_ids))
                  and (not focused_docs or chunks[i].document_id in focused_docs)]
     # Topic-bearing sections are eligible even if their embedding similarity
     # falls below the usual threshold. This does not bypass owner filtering,
@@ -322,7 +349,7 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     elif trace is not None:
         trace['candidates'] = [dict(chunk_id=getattr(chunks[i], 'pk', None),
             document_id=chunks[i].document_id, section=getattr(chunks[i], 'section_title', ''),
-            cosine=round(cos[i], 4), variant_cosine=round(variant_cos[i],4), bm25=round(bm25[i],4), base=round(base_score[i],4),
+            cosine=round(cos[i], 4), variant_cosine=round(variant_cos[i],4), bm25=round(bm25[i],4), morph_bm25=round(morph[i],4), base=round(base_score[i],4),
             coverage=round(inflection[i],4),
             intent_score=round(boosts[i],4), final=round(score[i],4))
             for i in sorted(qualified,key=lambda i:(-score[i],i))[:min(50,max(candidate_limit,top_k))]]
@@ -392,6 +419,7 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     # chunks would be misleading and waste tokens.
     return [(cos[i], lex[i], chunks[i], {
         'bm25': round(bm25[i], 4),
+        'morph_bm25': round(morph[i], 4),
         'intent_score': round(boosts[i], 4),
         'coverage': round(inflection[i], 4),
         'variant_cosine': round(variant_cos[i], 4),

@@ -24,6 +24,7 @@ from .department_acl import department_filter, scope_token, sources_allowed, all
 from .ai_providers import embeddings, answer, llm_identifier, embedding_identifier, llm_provider, configuration_signature, ai_scope, local_test_scope
 from . import ai_routing as routing
 from .routing_core import answer_warnings, priority_sla_missing
+from . import morphology
 from .ranking import RANKING_VERSION, rank_chunks
 from .advanced_rag import VERSION as ADVANCED_VERSION, clean_answer, procedure_missing, plan
 from .rag_timing import RAGTiming
@@ -194,6 +195,7 @@ def _cache_key(user, question):
         'advanced_vector_variants': getattr(settings, 'RAG_ADVANCED_VECTOR_VARIANTS', False),
         'quality_version': QUALITY_VERSION,
         'ranking_version': RANKING_VERSION,
+        'morfeusz2': morphology.state()[1],
         'ranking_max_sources': getattr(settings, 'RAG_DYNAMIC_MAX_SOURCES', 5),
         'ranking_relative_cutoff': getattr(settings, 'RAG_RANKING_RELATIVE_CUTOFF', 0.44),
         'ranking_context_char_budget': getattr(settings, 'RAG_CONTEXT_CHAR_BUDGET', 6500),
@@ -360,7 +362,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
                 candidate_limit=getattr(settings, 'RAG_CANDIDATES', 20),
                 min_similarity=settings.RAG_MIN_SIMILARITY,
                 advanced=advanced, trace=trace if detailed else None,
-                variant_vectors=query_vectors[1:],
+                variant_vectors=query_vectors[1:], lemma=morphology.state()[0],
             )
 
         from .compact419 import compact, intent
@@ -393,6 +395,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
                 'section_title': c.section_title,
                 'score': round(sim, 3), 'lexical_score': round(lex, 3),
                 'bm25': details['bm25'],
+                'morph_bm25': details.get('morph_bm25', 0),
                 'intent_score': details.get('intent_score', 0),
                 'coverage': details.get('coverage', 0),
                 'variant_cosine': details.get('variant_cosine', 0),

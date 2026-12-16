@@ -22,7 +22,7 @@ STALE = 1200
 def start(request, runs, base=None):
     kind = request.POST.get('kind','natural')
     limit = request.POST.get('limit','20')
-    builders = {'natural': natural, 'gaps':generate, 'manual':manual}
+    builders = {'natural': natural, 'robust':natural, 'gaps':generate, 'manual':manual}
     if kind not in builders or limit not in ('5','10','20','50','100','200'):
         raise Http404
     docs, corpus, cfg = snapshot(request.user)
@@ -32,16 +32,22 @@ def start(request, runs, base=None):
     if not docs.exists():
         messages.error(request,'Brak gotowych dokumentów dla modelu embeddingów.')
         return redirect(request.path)
+    if not base and kind=='robust' and int(limit)>20:
+        messages.error(request,'Odporność językowa obejmuje maksymalnie 20 pytań bazowych. Wybierz 5, 10 lub 20.')
+        return redirect(request.path)
     cases = base.cases if base else builders[kind](request.user if kind=='manual' else docs,int(limit))
     retrieval = base.config.get('mode') == MODE if base else request.POST.get('retrieval') == '1'
     if retrieval:
         cases = [case for case in cases if eligible(case)]
+    if kind=='robust' and not base:
+        from .robustness import expand
+        cases=expand(cases)
     allowed = set(docs.values_list('pk',flat=True))
     if not cases or any(c['doc'] and c['doc'] not in allowed for c in cases):
         messages.error(request,'Brak odpowiednich wzorców lub źródeł. Sprawdź indeks albo dodaj pytania ręczne.')
         return redirect(request.path)
-    cfg.update(mode=MODE if retrieval else 'Ollama',version='4.19.5.2',heartbeat=time.time())
-    label = request.POST.get('label','').strip()[:80] or ('Powtórka #'+str(base.pk) if base else '4.19.5.2 · '+cases[0]['kind'])
+    cfg.update(mode=MODE if retrieval else 'Ollama',version='4.19.5.4',heartbeat=time.time())
+    label = request.POST.get('label','').strip()[:80] or ('Powtórka #'+str(base.pk) if base else '4.19.5.4 · '+('Odporność językowa' if kind=='robust' else cases[0]['kind']))
     with transaction.atomic():
         # Pierwszy zapis serializuje równoległe kliknięcia w SQLite i PostgreSQL.
         if not SiteDisplay.objects.filter(pk=1,quality_lab=True).update(quality_lab=F('quality_lab')):
@@ -106,7 +112,7 @@ def work(pk):
                 run.config['notice']='Brak uprawnień lub wyłączono panel.'
                 return
             _,version,current=snapshot(user)
-            if version!=run.corpus or any(run.config[k]!=v for k,v in current.items()):
+            if version!=run.corpus or any(run.config.get(k)!=v for k,v in current.items()):
                 run.config['notice']='Zmiana konfiguracji lub indeksu.'
                 return
             row = execute_search(user, case) if run.config['mode'] == MODE else execute(user,case,cloud=False)

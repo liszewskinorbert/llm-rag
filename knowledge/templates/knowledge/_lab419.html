@@ -3,7 +3,7 @@
 </style>
 {% include "knowledge/_qa41933_style.html" %}
 <section class="lab419">
-<div class="strap">RAG 4.19.5.2 / EWALUACJA</div>
+<div class="strap">RAG 4.19.5.4 / EWALUACJA</div>
 <h2>Serie kontrolne</h2>
 {% include "knowledge/_series4191.html" %}
 {% if run419 %}
@@ -11,6 +11,8 @@
 <a href="?run={{ run419.pk }}&amp;export=csv">Pobierz CSV</a><a href="?run={{ run419.pk }}&amp;export=pdf">Pobierz PDF</a></form>
 <h2>#{{ run419.pk }} · {{ run419.label }}</h2>
 <p>Wersja serii <b>{{ run419.config.version|default:"nieznana" }}</b> · {{ run419.started|date:"d.m.Y H:i" }} · {% if run419.config.mode == "Retrieval" %}tylko wyszukiwanie{% else %}pełny test z generowaniem{% endif %}</p>
+{% if language_total %}{% include "knowledge/_robustness.html" %}{% endif %}
+{% if run419.config.morfeusz2 %}<p>Analiza polskiej fleksji · {{ run419.config.morfeusz2 }}</p>{% endif %}
 {% if index_changed %}<p role="alert"><strong>Raport historyczny. Indeks dokumentów zmienił się.</strong> Wyniki pochodzą z wcześniejszego zestawu źródeł. Uruchom nową serię na bieżącym indeksie.</p>{% elif index_unknown %}<p>Nie udało się potwierdzić zgodności indeksu.</p>{% endif %}
 {% if run419.config.mode == "Retrieval" %}
 {% include "knowledge/_retrieval419.html" %}

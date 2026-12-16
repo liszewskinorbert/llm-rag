@@ -29,6 +29,7 @@
     {% if run419.config.mode != 'Retrieval' and not web419 and run419.state != 'running' %}<button type="button" data-kind="pending">Bez oceny <b></b></button>{% endif %}
   </div>
   <div class="qa-search">
+    {% if language_groups %}<select aria-label="Kategoria językowa" data-category-filter style="max-width:100%;width:auto;min-height:36px"><option value="">Wszystkie kategorie</option>{% for g in language_groups %}<option value="{{ g.key }}">{{ g.title }} ({{ g.n }})</option>{% endfor %}</select>{% endif %}
     <input type="search" aria-label="Szukaj w pytaniach i odpowiedziach" autocomplete="off" placeholder="Szukaj w pytaniach i odpowiedziach">
     <button type="button" data-reset>Wyczyść</button>
     <output aria-live="polite"></output>
@@ -49,6 +50,7 @@
   group.append(toolbar, ...cards);
   const tabs = [...toolbar.querySelectorAll('[data-kind]')];
   const input = toolbar.querySelector('input');
+  const category = toolbar.querySelector('[data-category-filter]');
   const prev = toolbar.querySelector('[data-prev]');
   const next = toolbar.querySelector('[data-next]');
   const reset = toolbar.querySelector('[data-reset]');
@@ -61,7 +63,7 @@
     if (meta.lost) kinds.push('lost');
     if (!meta.reviewed && card.querySelector('.qa-review')) kinds.push('pending');
     card.tabIndex = -1;
-    return {card, kinds, text:fold([...card.querySelectorAll('.qa-question dd,.qa-initial dd,.qa-answer dd')].map(e => e.textContent).join(' '))};
+    return {card, kinds, category:meta.category, text:fold([...card.querySelectorAll('.qa-question dd,.qa-initial dd,.qa-answer dd')].map(e => e.textContent).join(' '))};
   });
   const stateKey = 'rag419-review-' + cards[0].id + '-{{ run419.pk|escapejs }}';
   let kind='all', visible=[], cursor=-1;
@@ -74,7 +76,7 @@
   }
   function filter(){
     const value=fold(input.value);
-    const matches=records.filter(r => r.text.includes(value));
+    const matches=records.filter(r => (!category || !category.value || r.category===category.value) && r.text.includes(value));
     for (const tab of tabs) {
       tab.setAttribute('aria-pressed',String(tab.dataset.kind===kind));
       tab.querySelector('b').textContent=matches.filter(r=>r.kinds.includes(tab.dataset.kind)).length;
@@ -83,7 +85,7 @@
     const included = new Set(visible);
     cards.forEach(card => card.hidden=!included.has(card));
     cursor=-1;
-    reset.disabled=kind==='all' && input.value==='';
+    reset.disabled=kind==='all' && input.value==='' && (!category || !category.value);
     toolbar.querySelector('.qa-empty').hidden=visible.length>0;
     controls();
   }
@@ -100,7 +102,8 @@
     if (sticky) group.scrollIntoView({block:'start'});
   }
   tabs.forEach(tab=>tab.addEventListener('click',()=>{kind=tab.dataset.kind;change();}));
-  reset.onclick=()=>{kind='all';input.value='';change();input.focus({preventScroll:true});};
+  if(category) category.onchange=change;
+  reset.onclick=()=>{if(category) category.value='';kind='all';input.value='';change();input.focus({preventScroll:true});};
   input.oninput=change;
   input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go(0);}};
   prev.onclick=()=>go(cursor-1);

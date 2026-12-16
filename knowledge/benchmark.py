@@ -5,6 +5,7 @@ import time
 from itertools import zip_longest
 from .ai_providers import ai_scope, local_test_scope, embedding_identifier, llm_identifier, configuration_signature
 from .department_acl import department_filter
+from . import morphology
 from .models import Document, BenchmarkRun, EvaluationCase
 from .rag import ask_with_diagnostics
 from .routing_core import canonical_hash, contains_potential_secret
@@ -18,7 +19,7 @@ STOP = set('jest oraz nie przez przed tylko podczas jeżeli należy przypadku kt
 def snapshot(user):
     with ai_scope(user), local_test_scope():
         embed = embedding_identifier()
-        config = dict(model=llm_identifier(), embedding=embed, revision=configuration_signature())
+        config = dict(morfeusz2=morphology.state()[1], model=llm_identifier(), embedding=embed, revision=configuration_signature())
     docs = Document.objects.filter(department_filter(user), status='ready', embedding_model=embed).order_by('pk')
     versions = list(docs.values_list('pk', 'index_revision', 'department_id'))
     return docs, canonical_hash(versions), config

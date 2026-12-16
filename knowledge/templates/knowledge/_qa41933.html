@@ -1,9 +1,11 @@
-<div class="qa-meta" data-deep="{% if r.judge_view and r.judge_view.status != 'OK' %}1{% endif %}" data-fallback="{% if r.grounding_mode == 'quote' %}1{% endif %}" data-result="{% if r.error %}error{% elif r.ok %}ok{% else %}check{% endif %}" data-lost="{% if forloop.counter in diff419.lost %}1{% endif %}" data-reviewed="{{ r.human|default:'' }}">
+<div class="qa-meta" data-category="{{ r.variant|default:'' }}" data-deep="{% if r.judge_view and r.judge_view.status != 'OK' %}1{% endif %}" data-fallback="{% if r.grounding_mode == 'quote' %}1{% endif %}" data-result="{% if r.error %}error{% elif r.ok %}ok{% else %}check{% endif %}" data-lost="{% if forloop.counter in diff419.lost %}1{% endif %}" data-reviewed="{{ r.human|default:'' }}">
   <b>Próba {{ forloop.counter }} z {{ run419.cases|length }}</b>
   <span class="qa-status {% if r.error %}qa-error{% elif r.ok %}qa-ok{% endif %}">{% if r.error %}BŁĄD{% elif forloop.counter in diff419.lost %}REGRESJA{% elif retrieval %}{{ r.ok|yesno:"TRAFIENIE,POZA KONTEKSTEM" }}{% elif r.ok %}OK{% else %}SPRAWDŹ{% endif %}</span>
   {% if r.human %}<span>Ocena recenzenta · {{ r.human }}</span>{% endif %}
+  {% if r.variant %}<span>{{ r.category }} · pytanie bazowe {{ r.family }}</span>{% endif %}
   <span class="qa-time">{{ r.elapsed }} ms</span>
 </div>
+{% if r.variant and r.variant != 'original' %}<p class="qa-stages">Oryginał · {{ r.original_q }}</p>{% endif %}
 <dl class="qa-pair">
   <div class="qa-question">
     <dt>Zadane Pytanie</dt>

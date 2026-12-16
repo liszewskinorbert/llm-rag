@@ -1,4 +1,4 @@
-# LLM-RAG 4.19.5.2
+# LLM-RAG 4.19.5.4
 
 Polskojęzyczna baza wiedzy w Django 5.2. Użytkownik zadaje pytanie, a aplikacja wyszukuje fragmenty dostępnych mu dokumentów i pokazuje je obok odpowiedzi. Lokalny wariant korzysta z Ollama i SQLite. Opcjonalna integracja z OpenAI może przekazywać pytania i kontekst poza komputer.
 
@@ -63,6 +63,34 @@ Każde pytanie ma jeden oznaczony dokument i opcjonalnie jeden oznaczony fragmen
 | Czas | Pomiar w ms obejmuje wyszukanie i ocenę pojedynczej próby. |
 
 Dokumenty są liczone według pierwszego wystąpienia. Wysoki Recall@10 i niski Context Recall dla fragmentów sugerują utratę źródła przy wyborze kontekstu. Sprawdź identyfikatory w szczegółach próby. Inny fragment z równoważną treścią nie jest uznawany za oznaczone trafienie. Porównanie regresji sprawdza obecność wzorcowego fragmentu w końcowym kontekście, a gdy go nie oznaczono, obecność dokumentu.
+
+## Morfeusz 2 i odporność językowa
+
+W głównym środowisku Django możesz zainstalować Morfeusza 2. Aplikacja automatycznie wykorzysta słownik SGJP do dodatkowego dopasowania odmienionych wyrazów w BM25 z wagą 0,35. Po instalacji uruchom ponownie procesy Django. Ponowne indeksowanie dokumentów nie jest potrzebne.
+
+```powershell
+python -m pip install --only-binary=:all: -r requirements-morfeusz2.txt
+python manage.py morfeusz_check
+```
+
+Bez biblioteki działa dotychczasowe wyszukiwanie. Aby wyłączyć lematyzację globalnie, ustaw `RAG_MORFEUSZ2=0` w pliku `.env` i zrestartuj aplikację. Przełącznik `--morfeusz on` lub `--morfeusz off` dotyczy jednej serii.
+
+W panelu ewaluacji wybierz **Odporność językowa** i zaznacz **Tylko wyszukiwanie**. Limit dotyczy maksymalnie 20 pytań bazowych. Dla pełnego zestawu HelpDesk generator przygotowuje 20 oryginałów i 133 warianty. Liczba wariantów zależy od pytań. Ręcznie przygotowane parafrazy dotyczą rozpoznanych pytań HelpDesk. Każdy wariant zachowuje wzorzec i źródło pytania bazowego.
+
+Aby porównać obie konfiguracje w terminalu, podstaw nazwę superadministratora. Najpierw obejrzyj pytania i uruchom serię bez lematyzacji.
+
+```powershell
+python manage.py rag419 --user admin --retrieval-only --robustness --limit 20 --preview
+python manage.py rag419 --user admin --retrieval-only --robustness --limit 20 --morfeusz off --label "Odporność OFF"
+```
+
+W kolejnym poleceniu zastąp 11 numerem właśnie utworzonej serii. Opcja `--repeat` odtwarza gotowy zestaw na tym samym indeksie. Pomiń `--robustness`, ponieważ warianty są już zapisane.
+
+```powershell
+python manage.py rag419 --user admin --retrieval-only --repeat 11 --morfeusz on --label "Odporność ON"
+```
+
+Panel pokazuje dla każdej kategorii odsetek zaliczeń, trafienia na pierwszym miejscu, średni czas, błędy i zmiany względem oryginału. W trybie wyszukiwania zaliczenie oznacza obecność wzorcowego fragmentu lub dokumentu w końcowym kontekście.
 
 ## Opcjonalna weryfikacja rankingu przez Ranx
 

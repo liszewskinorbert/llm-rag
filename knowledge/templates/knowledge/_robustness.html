@@ -1,0 +1,14 @@
+<h3>Odporność językowa · {{ language_total }} pytań bazowych</h3>
+<p>Porównaj każdy wariant z jego oryginałem w tej samej serii. Błędy obniżają odsetek zaliczeń. Porównania, TOP 1 i średni czas pomijają błędy.</p>
+<div style="overflow:auto">
+<table>
+<thead><tr><th>Kategoria</th><th>Zaliczone</th><th>Skuteczność</th><th>Dokument TOP 1</th><th>Utraty / poprawy</th><th>Błędy</th><th>Śr. ms</th>{% if diff419 %}<th>Zmiana zaliczeń względem #{{ diff419.base }}</th>{% endif %}</tr></thead>
+<tbody>{% for g in language_groups %}
+<tr><th scope="row">{{ g.title }}</th><td>{{ g.hits }}/{{ g.n }}</td><td>{{ g.rate }}%</td>
+<td>{% if g.top_n %}{{ g.top }}% ({{ g.top_n }}){% else %}—{% endif %}</td>
+<td>{% if g.pairs %}−{{ g.lost }} / +{{ g.gained }} ({{ g.pairs }} par){% else %}—{% endif %}</td>
+<td>{{ g.errors }}</td><td>{{ g.ms|default_if_none:"—" }}</td>
+{% if diff419 %}<td>{% if g.common %}{{ g.delta|stringformat:"+d" }} ({{ g.common }} par){% else %}—{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table>
+</div>
+<p>Utrata oznacza zaliczony oryginał i niezaliczony wariant. Poprawa oznacza odwrotny wynik. Kategoria skrótów dodaje rozwinięcie VPN lub MFA.</p>

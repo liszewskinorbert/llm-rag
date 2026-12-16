@@ -10,12 +10,13 @@
 <div class="launch">
 <form method="post" action="{% url 'quality_dashboard' %}">{% csrf_token %}
 <div class="actions">
-<label>Zestaw pytań<select name="kind"><option value="natural">Naturalne · procedury i fakty</option><option value="manual">Ręczne · aktywne wzorce</option><option value="gaps">Luki w cytatach · 4.19</option></select></label>
+<label>Zestaw pytań<select name="kind"><option value="natural">Naturalne · procedury i fakty</option><option value="robust">Odporność językowa · do 20 oryginałów</option><option value="manual">Ręczne · aktywne wzorce</option><option value="gaps">Luki w cytatach · 4.19</option></select></label>
 <label>Maksymalnie<select name="limit"><option>5</option><option>10</option><option selected>20</option><option>50</option><option>100</option><option>200</option></select></label>
 <label>Nazwa serii<input name="label" maxlength="80" placeholder="np. Qwen na CPU"></label>
 <label><input type="checkbox" name="retrieval" value="1">Tylko wyszukiwanie · bez generowania odpowiedzi</label>
 <button name="action" value="start">Uruchom lokalnie</button>
 </div></form>
+<p>W teście odporności limit dotyczy pytań bazowych. Każde może mieć do 8 wariantów. Dla szybkiego porównania zaznacz „Tylko wyszukiwanie”.</p>
 <p>Ollama · bez użycia cache odpowiedzi. Liczba prób zależy od znalezionych wzorców. W trybie wyszukiwania wymagany jest dokument wzorcowy. Przypadki @brak są pomijane. Pełny test zapisuje fragmenty przekazane do modelu. Uruchomienie przez przeglądarkę nie korzysta z OpenAI.</p>
 <details><summary>Podgląd pytań w terminalu i tryb ręczny</summary>
 <code>python manage.py rag419 --user "{{ request.user.username }}" --preview --limit 20</code>
