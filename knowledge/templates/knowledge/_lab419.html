@@ -1,14 +1,20 @@
 <style>
 .lab419{--ink:#163350;--teal:#08776e}.lab419 .strap{letter-spacing:.13em;font-weight:700;color:var(--teal);font-size:12px}.lab419 code{overflow-wrap:anywhere}.lab419 h2{margin:.5em 0}.lab419 meter{width:100%;height:20px;accent-color:var(--teal)}.lab419 .bar{display:grid;grid-template-columns: minmax(100px,1fr) 2fr 72px;gap:12px;align-items:center;margin:.45em 0}.lab419 details{padding:10px 0;border-bottom:1px solid #aac3ce}.lab419 summary{cursor:pointer;line-height:1.55}.lab419 .bad{color:#ae3e24}.lab419 .ok{color:var(--teal)}.lab419 pre{white-space:pre-wrap;overflow-wrap:anywhere}.lab419 .actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.lab419 button{cursor:pointer}.lab419 .metric{overflow-wrap:anywhere}
 </style>
+{% include "knowledge/_qa41933_style.html" %}
 <section class="lab419">
-<div class="strap">RAG 4.19.2 / EWALUACJA</div>
+<div class="strap">RAG 4.19.5.2 / EWALUACJA</div>
 <h2>Serie kontrolne</h2>
 {% include "knowledge/_series4191.html" %}
 {% if run419 %}
 <form class="actions" method="get"><select aria-label="Historia serii" name="run">{% for r in history419 %}<option value="{{ r.pk }}" {% if r.pk == run419.pk %}selected{% endif %}>#{{ r.pk }} · {{ r.started|date:"d.m.Y H:i" }} · {{ r.label }} · {{ r.config.mode }} · {{ r.state }}</option>{% endfor %}</select><button>Pokaż serię</button>
 <a href="?run={{ run419.pk }}&amp;export=csv">Pobierz CSV</a><a href="?run={{ run419.pk }}&amp;export=pdf">Pobierz PDF</a></form>
 <h2>#{{ run419.pk }} · {{ run419.label }}</h2>
+<p>Wersja serii <b>{{ run419.config.version|default:"nieznana" }}</b> · {{ run419.started|date:"d.m.Y H:i" }} · {% if run419.config.mode == "Retrieval" %}tylko wyszukiwanie{% else %}pełny test z generowaniem{% endif %}</p>
+{% if index_changed %}<p role="alert"><strong>Raport historyczny. Indeks dokumentów zmienił się.</strong> Wyniki pochodzą z wcześniejszego zestawu źródeł. Uruchom nową serię na bieżącym indeksie.</p>{% elif index_unknown %}<p>Nie udało się potwierdzić zgodności indeksu.</p>{% endif %}
+{% if run419.config.mode == "Retrieval" %}
+{% include "knowledge/_retrieval419.html" %}
+{% else %}
 <p>{{ stats419.models|default:"Brak wywołania modelu" }} · {{ run419.config.embedding }} · {% if run419.state == 'done' %}ukończono{% elif run419.state == 'stopped' %}przerwano{% else %}w toku lub bez sygnału zakończenia{% endif %}</p>
 <div class="metrics">
 <div class="metric"><b>{{ stats419.n }}/{{ run419.cases|length }}</b>Wykonane próby</div>
@@ -16,26 +22,67 @@
 <div class="metric"><b>{{ stats419.errors }}</b>Błędy</div>
 <div class="metric"><b>{{ approved419 }}/{{ checked419 }}</b>Poprawne według recenzenta / ocenione</div>
 </div>
+{% if run419.state == 'done' %}
+<h3>DeepEval · ocena odpowiedzi końcowych</h3>
+{% for g in deep_groups %}
+<p><b>{{ g.model }}</b> · tryb {{ g.profile }} · próg {{ g.limit }}% · zaliczone {{ g.passed }}/{{ g.n }} · błędy pomiaru {{ g.errors }}</p>
+<div class="metrics">{% for name, value, n in g.scores %}<div class="metric"><b>{{ value }}%</b>{{ name }} · n={{ n }}</div>{% endfor %}</div>
+{% empty %}<p>Brak ocen DeepEval. Ocenę możesz uruchomić w terminalu.</p>{% endfor %}
+<details><summary>Jak uruchomić i czytać wyniki?</summary>
+<p>Wybierz z <code>ollama list</code> lokalnego sędziego, najlepiej inny model niż generator. Zastąp MODEL jego nazwą.</p>
+<code>python manage.py rag419 --user "{{ request.user.username }}" --deepeval {{ run419.pk }} --judge MODEL --limit 2</code>
+<p>Bez limitu polecenie wznawia pozostałe próby. Opcja <code>--full-metrics</code> rozszerza ocenę. Opcja <code>--retry-errors</code> ponawia brakujące metryki. Poprzednie oceny znajdziesz w historii próby. Wynik automatyczny i ocena recenzenta pozostają osobne.</p>
+<p>Answer Relevancy mierzy związek z pytaniem, Faithfulness zgodność z kontekstem. Dla Hallucination niższy wynik jest lepszy (maksimum 100% minus próg). Contextual Precision i Recall dotyczą fragmentów przekazanych do modelu. Wraz z G-Eval wymagają wzorca. Średnie pomijają brakujące pomiary. Sędzia może się mylić.</p>
+</details>{% endif %}
+{% if audit.total %}
+<h3>Przed korektą i po korekcie</h3>
+<div class="metrics">
+<div class="metric"><b>{{ audit.first }}</b>Pierwsza odpowiedź LLM</div>
+<div class="metric"><b>{{ audit.final }}</b>Ostateczna odpowiedź RAG</div>
+<div class="metric"><b>{{ audit.fallback }}</b>Cytaty zastępcze w całej serii</div>
+<div class="metric"><b>+{{ audit.gained }} / −{{ audit.lost }}</b>Poprawy / pogorszenia po korekcie</div>
+</div>
+<p>Porównano {{ audit.n }} z {{ audit.total }} prób według reguł automatycznych. Model korzystał z kontekstu RAG. {% if audit.excluded %}Bez zapisu pierwszej odpowiedzi · {{ audit.excluded }}. Starsze serie wymagają powtórzenia, aby zapisać ten wynik.{% endif %}</p>
+{% endif %}
+{% if ground_counts %}
+<h3>Odpowiedzi oparte na cytatach</h3>
+<ul>{% for label,n in ground_counts %}<li>{{ label }} · {{ n }}</li>{% endfor %}</ul>
+<p>Wynik dopasowania mierzy zgodność słów i reguł z pytaniem. Nie jest prawdopodobieństwem poprawności. Pomiar fraz po skróceniu obejmuje pytania z oznaczonymi frazami w tym trybie.</p>
+{% endif %}
 {% if diff419 %}<p>Porównanie z <a href="?run={{ diff419.base }}">#{{ diff419.base }}</a> · {{ old419.models }} · zmiana liczby zaliczeń {{ diff419.delta|stringformat:"+d" }}. Regresje {{ diff419.lost|length }}, poprawy {{ diff419.gained|length }}.</p>
 <p>Dolny pasek pokazuje poprzednią serię.</p>{% endif %}
 {% for label,value,old in bars419 %}{% if value != None %}
 <div class="bar"><span>{{ label }}</span><div><meter min="0" max="100" value="{{ value|stringformat:'.1f' }}"></meter>{% if old != None %}<meter min="0" max="100" value="{{ old|stringformat:'.1f' }}" title="{{ old }}%"></meter>{% endif %}</div><strong>{{ value }}%</strong></div>{% endif %}{% endfor %}
 <p>Średnia szybkość ostatniego wywołania na próbę {{ stats419.tps|default_if_none:"—" }} tok/s. Średnio w ms · wyszukiwanie {{ stats419.search|default_if_none:"—" }} · generowanie {{ stats419.generation|default_if_none:"—" }} · całość {{ stats419.elapsed|default_if_none:"—" }}.</p>
 <small>Błędy obniżają wynik serii. Metryki szczegółowe uwzględniają tylko dostępne pomiary. Numery przypisów i dopasowanie fraz nie potwierdzają prawdziwości odpowiedzi. Porównaj ją z dokumentem.</small>
-{% if run419.state == 'done' %}<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<button name="action" value="repeat">Powtórz serię lokalnie i porównaj</button></form><p>Test regresji w terminalu</p><code>python manage.py rag419 --user "{{ request.user.username }}" --repeat {{ run419.pk }} --fail-on-regression</code>{% endif %}
+{% if run419.state == 'done' and not index_changed %}<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<button name="action" value="repeat">Powtórz serię lokalnie i porównaj</button></form><p>Test regresji w terminalu</p><code>python manage.py rag419 --user "{{ request.user.username }}" --repeat {{ run419.pk }} --fail-on-regression</code>{% endif %}
 <h3>Diagnostyka błędów (4.19.2)</h3>
 <p>Jedna próba może mieć kilka kodów. Sygnały nie są dowodem halucynacji ani wycieku danych.</p>
 {% for d in stats419.diagnostics %}<p><b>{{ d.code }} · {{ d.label }} — {{ d.count }}</b><br>{{ d.stage }} · {{ d.recommendation }}</p>{% empty %}<p>Brak zarejestrowanych sygnałów.</p>{% endfor %}
 <h3>Odpowiedzi i weryfikacja</h3>
 {% for r in run419.rows %}
-<details id="case{{ forloop.counter0 }}"><summary><strong class="{% if r.ok %}ok{% else %}bad{% endif %}">{{ forloop.counter }} · {% if forloop.counter in diff419.lost %}REGRESJA{% elif r.error %}BŁĄD{% elif r.ok %}OK{% else %}SPRAWDŹ{% endif %}</strong> · {{ r.q }} {% if r.human %} · Ocena {{ r.human }}{% endif %}</summary>
+<article class="qa-case" id="case{{ forloop.counter0 }}" aria-labelledby="question-{{ forloop.counter0 }}">
+{% include "knowledge/_qa41933.html" with retrieval=False %}
+{% if r.judge_view %}{% with d=r.judge_view %}
+<p><b>DeepEval · {{ d.status }}</b> · {{ d.model }} · ostatni pomiar {{ d.ms }} ms{% if d.model == r.model %} · Uwaga, model ocenia własną odpowiedź.{% endif %}</p>
+{% for item in d.items_list %}<div class="qa-stages"><b>{{ item.name }}</b> · {% if item.pct != None %}{{ item.pct }}% · {{ item.ok|yesno:"OK,sprawdź" }}{% else %}brak pomiaru{% endif %}{% if item.reason %} · {{ item.reason }}{% endif %}</div>
+{% if item.parts %}<details><summary>{{ item.name }} · stwierdzenia i decyzje ({{ item.parts|length }})</summary>
+<ol>{% for part in item.parts %}<li><b>{{ part.passed|yesno:"Zaliczono,Nie zaliczono" }}</b> · {{ part.text }}{% if part.verdict == "borderline" %} (graniczne){% endif %}{% if part.reason %}<br>{{ part.reason }}{% endif %}</li>{% endfor %}</ol></details>{% endif %}
+{% endfor %}
+{% if r.judge_history %}<details><summary>Historia ocen DeepEval ({{ r.judge_history|length }})</summary>
+{% for h in r.judge_history %}<p><b>{{ h.model }}</b> · {{ h.at|default:"wcześniejsza ocena" }} · {{ h.profile }} · próg {{ h.threshold }}%{% for x in h.items_list %}<br>{{ x.name }} · {% if x.pct != None %}{{ x.pct }}%{% else %}{{ x.reason }}{% endif %}{% endfor %}</p>{% endfor %}</details>{% endif %}
+{% endwith %}{% endif %}
+<details><summary>Wzorzec, źródła i diagnostyka</summary>
 <p>Wzorzec <b>{{ r.terms }}</b> · dokument #{{ r.doc|default:"—" }} · {{ r.provider }} · {{ r.elapsed }} ms</p>
+{% if r.first_citation %}<p>Pierwsza odpowiedź zawierała sam przypis {{ r.first_citation }}. Ponowienie lokalne · {{ r.citation_retry_used|yesno:"użyto drugiej odpowiedzi,bez poprawnej odpowiedzi" }}.</p>{% endif %}
 {% include "knowledge/_case4191.html" %}
 {% for d in r.diagnostics4192 %}<p><b>{{ d.code }} · {{ d.stage }}</b> — {{ d.label }} ({{ d.certainty }}). {{ d.recommendation }}</p>{% endfor %}
-<pre>{% firstof r.error r.answer %}</pre>
-{% for s in r.sources %}<a href="{% url 'preview_document' s.document_id %}">[{{ s.number }}] {{ s.filename }}</a> {{ s.page_number|default:"" }} {% endfor %}
+{% if not index_changed and not index_unknown %}{% for s in r.sources %}<a href="{% url 'preview_document' s.document_id %}">[{{ s.number }}] {{ s.filename }}</a> {{ s.page_number|default:"" }} {% endfor %}{% endif %}
 <p>Brakujące frazy — {{ r.missing|join:", "|default:"brak" }}. Frazy poza cytowanymi fragmentami — {{ r.unsupported|join:", "|default:"brak" }}. {% if r.bad_order %}Sprawdź kolejność kroków.{% endif %} Liczby i kody spoza kontekstu — {{ r.numbers|join:", "|default:"brak" }}. Przypisy — {{ r.cite|yesno:"OK,sprawdź,—" }}. {% if r.negation %}Możliwe zaprzeczenie.{% endif %} {{ r.warnings|join:" " }}</p>
-{% if not web419 and run419.state != 'running' and not r.error %}<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<input type="hidden" name="row" value="{{ forloop.counter0 }}">Czy odpowiedź jest poprawna merytorycznie? <button name="verdict" value="tak">Tak</button> <button name="verdict" value="nie">Nie</button> <button name="verdict" value="">Cofnij ocenę</button></form>{% endif %}
-</details>{% endfor %}
+</details>
+{% if not web419 and run419.state != 'running' and not r.error %}<form class="qa-review" method="post" action="?run={{ run419.pk }}">{% csrf_token %}<input type="hidden" name="row" value="{{ forloop.counter0 }}"><span>Czy odpowiedź jest poprawna merytorycznie?</span> <button name="verdict" value="tak" aria-pressed="{% if r.human == 'tak' %}true{% else %}false{% endif %}">Tak</button> <button name="verdict" value="nie" aria-pressed="{% if r.human == 'nie' %}true{% else %}false{% endif %}">Nie</button> <button name="verdict" value="">Cofnij ocenę</button></form>{% endif %}
+</article>{% endfor %}
 {% endif %}
+{% endif %}
+{% if run419.rows %}{% include "knowledge/_review_tools.html" %}{% endif %}
 </section>

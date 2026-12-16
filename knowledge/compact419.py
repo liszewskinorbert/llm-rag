@@ -66,7 +66,10 @@ def record(data,options):
     duration=data.get('eval_duration')
     count=data.get('eval_count')
     ns=data.get('prompt_eval_duration')
+    first = not calls
     calls.append(dict(prompt_tokens=data.get('prompt_eval_count'),output_tokens=count,
                       prompt_ms=round(ns/1e6,1) if ns is not None else None,
                       tps=round(count*1e9/duration,2) if duration and count is not None else None,
                       context_limit=options.get('num_ctx'),done_reason=data.get('done_reason')))
+    if first:
+        calls[0]['_first'] = (data.get('message') or {}).get('content', '')

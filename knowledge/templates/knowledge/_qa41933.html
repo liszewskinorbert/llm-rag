@@ -1,0 +1,33 @@
+<div class="qa-meta" data-deep="{% if r.judge_view and r.judge_view.status != 'OK' %}1{% endif %}" data-fallback="{% if r.grounding_mode == 'quote' %}1{% endif %}" data-result="{% if r.error %}error{% elif r.ok %}ok{% else %}check{% endif %}" data-lost="{% if forloop.counter in diff419.lost %}1{% endif %}" data-reviewed="{{ r.human|default:'' }}">
+  <b>Próba {{ forloop.counter }} z {{ run419.cases|length }}</b>
+  <span class="qa-status {% if r.error %}qa-error{% elif r.ok %}qa-ok{% endif %}">{% if r.error %}BŁĄD{% elif forloop.counter in diff419.lost %}REGRESJA{% elif retrieval %}{{ r.ok|yesno:"TRAFIENIE,POZA KONTEKSTEM" }}{% elif r.ok %}OK{% else %}SPRAWDŹ{% endif %}</span>
+  {% if r.human %}<span>Ocena recenzenta · {{ r.human }}</span>{% endif %}
+  <span class="qa-time">{{ r.elapsed }} ms</span>
+</div>
+<dl class="qa-pair">
+  <div class="qa-question">
+    <dt>Zadane Pytanie</dt>
+    <dd id="question-{{ forloop.counter0 }}">{{ r.q|default:"Brak zapisanego pytania." }}</dd>
+  </div>
+  {% if not retrieval %}
+  <div class="qa-initial">
+    <dt>Oryginalna odpowiedź LLM</dt>
+    <dd>{% if r.transition %}{{ r.first_answer|default:"Pusta odpowiedź" }}{% else %}{{ r.raw_status|default:"Brak zapisu w tej serii." }}{% endif %}</dd>
+    {% if r.transition and r.first_answer != r.raw_output %}<details><summary>Surowy wynik modelu</summary><div style="white-space:pre-wrap">{{ r.raw_output }}</div></details>{% endif %}
+  </div>
+  {% endif %}
+  <div class="qa-answer">
+    <dt>Ostateczna odpowiedź</dt>
+    <dd>{% if retrieval %}Tryb wyszukiwania bez generowania odpowiedzi.{% elif r.answer %}{{ r.answer }}{% elif r.error %}Nie uzyskano odpowiedzi.{% else %}Brak zapisanej odpowiedzi.{% endif %}</dd>
+  </div>
+  {% if not retrieval %}
+  <div class="qa-target"><dt>Odpowiedź wzorcowa · wymagane frazy</dt><dd>{% if r.terms == '@brak' %}Oczekiwana odmowa{% else %}{{ r.terms|default:"Brak wzorca" }}{% endif %}</dd></div>
+  {% endif %}
+</dl>
+{% if not retrieval %}
+{% if r.transition %}<p><b>LLM → RAG</b> · {{ r.transition }} · {{ r.raw_status }}</p>
+<p>Pokrycie fraz · {{ r.first_coverage|default_if_none:"—" }} → {{ r.coverage|default_if_none:"—" }} (%) · Przypisy · {{ r.first_cite|yesno:"OK,sprawdź,—" }} → {{ r.cite|yesno:"OK,sprawdź,—" }}</p>{% endif %}
+{% if r.grounding or r.decision %}<p class="{% if r.grounding_mode != 'model' %}qa-decision{% endif %}"><b>{{ r.grounding|default:"Korekta" }}</b> · {% firstof r.decision r.ground_reason "Brak zapisu przyczyny." %}</p>{% endif %}
+{% if r.search != None %}<p class="qa-stages">Wyszukiwanie {{ r.search }} ms · Generowanie {{ r.generation }} ms{% if r.quality_ms != None %} · Kontrola jakości {{ r.quality_ms }} ms{% endif %} · Łącznie {{ r.elapsed }} ms</p>{% endif %}
+{% endif %}
+{% if r.error %}<p class="qa-alert"><b>Błąd wykonania</b> · {{ r.error }}</p>{% endif %}

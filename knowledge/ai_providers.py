@@ -298,6 +298,7 @@ def _ollama_chat_payload(cfg, question, context):
     """Jedno źródło prawdy: ten sam payload przy pytaniach RAG i teście diagnostycznym."""
     cfg = cfg if cfg is not None else AIConfiguration(ollama_chat_model=settings.OLLAMA_CHAT_MODEL)
     system, prompt = _prompts(question, context)
+    prompt += ' Najpierw napisz treść odpowiedzi, potem dopisz przypis. Sam przypis nie jest odpowiedzią.'
     return {
         'model': cfg.ollama_chat_model,
         'stream': False,
@@ -364,6 +365,11 @@ def answer(question, context):
     if provider == 'ollama':
         from .compact419 import record
         payload = _ollama_chat_payload(cfg, question, context)
+        from .grounded41932 import ACTIVE, generate
+        scope = ACTIVE.get()
+        if scope is not None:
+            chunks, diagnostics = scope
+            return generate(payload, question, chunks, diagnostics, _ollama)
         data = _ollama('/api/chat', payload, timeout=300)
         record(data,payload['options'])
         result = data.get('message', {}).get('content', '').strip()

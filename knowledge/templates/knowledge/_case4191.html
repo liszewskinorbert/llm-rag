@@ -1,6 +1,8 @@
 {% if r.reason %}
 <div class="measure">
-<strong>{{ r.reason }}</strong> · {{ r.intent }} · wybrano {{ r.count|default_if_none:"—" }} z {{ r.before|default_if_none:"—" }} fragmentów · wzorzec w kontekście {{ r.present|yesno:"tak,nie,—" }}
+{% if r.ground_reason %}<p>{{ r.ground_reason }}</p>{% endif %}
+{% if r.grounding %}<p><b>{{ r.grounding }}</b> · dopasowanie {{ r.confidence }}/100 · tekst fragmentów {{ r.original_chars }} znaków · wysłano {{ r.sent_chars }} znaków · frazy po skróceniu {{ r.in_prompt|yesno:"tak,nie,—" }}</p>{% endif %}
+<strong>{{ r.reason }}</strong> · {{ r.intent }} · wybrano {{ r.count|default_if_none:"—" }} z {{ r.before|default_if_none:"—" }} fragmentów · wzorzec w wybranych fragmentach {{ r.present|yesno:"tak,nie,—" }}
 {% if r.evidence %}<p>Cytat wzorcowy · {{ r.ref_file }} · fragment #{{ r.ref_chunk }}{% if r.ref_page %} · str. {{ r.ref_page }}{% endif %}</p><blockquote>{{ r.evidence }}</blockquote>{% endif %}
 {% for call in r.calls %}<p>Ollama #{{ forloop.counter }} · wejście {{ call.prompt_tokens|default_if_none:"—" }} · wyjście {{ call.output_tokens|default_if_none:"—" }} tokenów · {{ call.tps|default_if_none:"—" }} tok/s · przetwarzanie polecenia {{ call.prompt_ms|default_if_none:"—" }} ms · okno {{ call.context_limit|default_if_none:"—" }} · {{ call.done_reason|default_if_none:"—" }}</p>{% endfor %}
 {% if r.context %}<details><summary>Kontekst przekazany do generowania · {{ r.context|length }} znaków</summary><pre>{{ r.context }}</pre></details>{% endif %}

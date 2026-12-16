@@ -28,7 +28,7 @@ def gaps(doc):
     """Próby odtworzenia faktu z cytatu, bez kopiowania odpowiedzi do pytania."""
     seen = set()
     deferred = []
-    for chunk in doc.chunks.order_by('position').values_list('text', flat=True):
+    for chunk_id, chunk in doc.chunks.order_by('position').values_list('pk', 'text'):
         for line in re.split(r'\n+|(?<=[.!?])\s+', chunk):
             line = ' '.join(line.split()).strip('#* -')
             if len(line) < 30 or contains_potential_secret(line) or '@' in line:
@@ -53,7 +53,7 @@ def gaps(doc):
                     continue
                 seen.add(key)
                 item = dict(q=f'Jakiego wyrazu lub oznaczenia brakuje w cytacie „{mask}”? Podaj dokładną treść luki i przypis [n].',
-                           terms=value, doc=doc.pk, kind='luka')
+                           terms=value, doc=doc.pk, ref_chunk=chunk_id, kind='luka')
                 if first:
                     yield item
                     first = False
@@ -123,6 +123,7 @@ def execute(user, case, cloud=False):
         with collect() as calls:
             answer, sources, diag = ask_with_diagnostics(user, case['q'], evaluation=True,
                 bypass_cache=True, detailed=True, cloud_consent=cloud)
+        raw = calls[0].pop('_first', None) if calls else diag.get('first_cloud')
         route = diag['routing']
         row = score(case, answer, sources, diag.get('llm_context',''))
         row.update(answer=answer, sources=[{k:s.get(k) for k in ('number','document_id','filename','page_number','chunk_id')} for s in sources],
@@ -145,6 +146,23 @@ def execute(user, case, cloud=False):
         row.update(context=diag.get('llm_context',''), intent=diag.get('intent',''),
                    present=found, calls=calls, before=diag.get('before_compact'),
                    count=len(sources),**(calls[-1] if calls else {}))
+        if 'grounded' in diag:
+            g = diag['grounded']
+            sent = diag.get('sent_sources', {})
+            texts = [norm(sent.get(s['number'], '')) for s in candidates]
+            in_prompt = None if values == ['@brak'] else all(
+                any(re.search(r'(?<!\w)' + re.escape(v) + r'(?!\w)', text) for text in texts)
+                for v in values)
+            row.update(ground_reason=g.get('reason',''), grounding=g['label'], grounding_mode=g['mode'], confidence=g['confidence'],
+                       quote=g.get('evidence',''), original_chars=g['original_chars'],
+                       sent_chars=g['sent_chars'], in_prompt=in_prompt)
+            if not g['called']:
+                row.update(model='', provider='lokalnie bez LLM')
+        if diag.get('citation_retry'):
+            row['first_citation'] = diag['citation_retry']
+            row['citation_retry_used'] = bool(diag.get('citation_retry_used'))
+        if diag.get('citation_retry_failed'):
+            row.update(ok=False, error=answer)
         if evidence and not found:
             row['ok']=False
         if calls and calls[-1].get('done_reason')=='length':
@@ -153,6 +171,8 @@ def execute(user, case, cloud=False):
             row.update(ok=False, error='Brak wyniku OpenAI. '+route.get('reason',''))
         if route.get('answer_incomplete'):
             row.update(ok=False, error='Odpowiedź niekompletna')
+        from .audit41941 import inspect_first
+        inspect_first(case, row, diag, sources, raw)
     except Exception as exc:
         row = dict(ok=False, error=type(exc).__name__, provider='error', model='')
     if row['error']:
@@ -181,9 +201,9 @@ def summary(run):
     def avg(key, scale=1):
         values = [r[key] for r in rows if r.get(key) is not None]
         return round(statistics.mean(values)*scale,1) if values else None
-    return dict(diagnostics=aggregate(rows), n=len(rows), passed=sum(r['ok'] for r in rows), rate=avg('ok',100),
+    return dict(diagnostics=[] if run.config.get('mode') == 'Retrieval' else aggregate(rows), n=len(rows), passed=sum(r['ok'] for r in rows), rate=avg('ok',100),
                 errors=sum(bool(r['error']) for r in rows), coverage=avg('coverage'),
-                present=avg('present',100), tps=avg('tps'), top=avg('top',100), hit=avg('hit',100), cite=avg('cite',100),
+                in_prompt=avg('in_prompt',100), present=avg('present',100), tps=avg('tps'), top=avg('top',100), hit=avg('hit',100), cite=avg('cite',100),
                 search=avg('search'), generation=avg('generation'), elapsed=avg('elapsed'),
                 models=', '.join(sorted({r['model'] for r in rows if r['model']})))
 

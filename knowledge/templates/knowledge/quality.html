@@ -5,7 +5,7 @@
 
 {% for message in messages %}<p>{{ message }}</p>{% endfor %}
 {% include "knowledge/_lab419.html" %}
-<section><h2>Starsze testy i stan systemu</h2><div class="metrics">
+<section><h2>Starsze testy i stan systemu</h2><p>Liczniki starszych testów nie obejmują serii z laboratorium powyżej. Lista dokumentów pokazuje bieżący stan bazy.</p><div class="metrics">
 <div class="metric"><b>{{ total_queries }}</b><small>Zapytania w historii</small></div>
 <div class="metric"><b>{{ bad_queries }}</b><small>Negatywne oceny</small></div>
 <div class="metric"><b>{{ summary.total|default:0 }}</b><small>Wykonane testy kontrolne</small></div>

@@ -4,6 +4,7 @@
 Uwaga: ranking wykonuje się w Pythonie, przeznaczony do małych lokalnych zbiorów.
 """
 import math
+import os
 import hashlib
 import json
 import re
@@ -171,6 +172,10 @@ def _knowledge_signature(user):
     return parts
 
 
+def grounded_enabled():
+    return getattr(settings, 'RAG_GROUNDED', os.getenv('RAG_GROUNDED', '1') == '1')
+
+
 def _cache_key(user, question):
     payload = {
         'department_acl': scope_token(user),
@@ -181,9 +186,10 @@ def _cache_key(user, question):
         'top_k': settings.RAG_TOP_K,
         'min_sim': settings.RAG_MIN_SIMILARITY,
         'knowledge': _knowledge_signature(user),
-        'prompt_version': ADVANCED_VERSION + '-4191',
+        'prompt_version': ADVANCED_VERSION + '-41933',
         'routing_version': routing.VERSION,
         'advanced_enabled': getattr(settings, 'RAG_ADVANCED_ENABLED', True),
+        'grounded': grounded_enabled(),
         'advanced_retry': getattr(settings, 'RAG_ADVANCED_RETRY', False),
         'advanced_vector_variants': getattr(settings, 'RAG_ADVANCED_VECTOR_VARIANTS', False),
         'quality_version': QUALITY_VERSION,
@@ -234,8 +240,20 @@ def ask_with_diagnostics(user, question, *, bypass_cache=False, detailed=False, 
                                             configured=configured, cloud_consent=cloud_consent is True, evaluation=evaluation)
 
 
+def citation_only(text):
+    return bool(re.search(r'\[\s*\d+\s*\]', text)) and not re.search(
+        r'\w', re.sub(r'\[\s*\d+\s*\]', '', text))
+
+
+def retrieve_only(user, question):
+    """Run the same ranking and compaction as chat, without entering generation."""
+    with ai_scope(user), local_test_scope():
+        return _ask_with_diagnostics_scoped(
+            user, question, detailed=True, evaluation=True, retrieval_only=True)
+
+
 def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed=False,
-                                 configured=None, cloud_consent=False, evaluation=False):
+                                 configured=None, cloud_consent=False, evaluation=False, retrieval_only=False):
     """Answer with per-stage timings; keep the existing public return contract.
 
     Per-stage timings are returned to the view and logged, NOT saved as new
@@ -314,11 +332,13 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
     }
     selected = []
     sources = []
-    trace = {}
+    trace = {'full_ranking': True} if retrieval_only else {}
     advanced = getattr(settings, "RAG_ADVANCED_ENABLED", True)
     diagnostics['routing'] = route_info
     diagnostics["cache_bypassed"] = bypass_cache
     diagnostics["advanced_version"] = ADVANCED_VERSION if advanced else "legacy"
+    if retrieval_only and not docs:
+        return [], []
     if not docs:
         route_info['reason'] = 'Brak zaindeksowanych źródeł — nie wywołano LLM.'
         result = 'Brak zaindeksowanych dokumentów dla wybranego modelu embeddingowego.'
@@ -347,8 +367,22 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
         diagnostics['intent'] = intent(question)
         diagnostics['before_compact'] = len(selected)
         if advanced:
-            selected = compact(question, selected)
+            ranked = selected
+            selected = compact(question, ranked)
+            if grounded_enabled() and not cloud_consent:
+                from .relations41933 import relation, preserve
+                kind, _ = relation(question)
+                if kind == 'list' and diagnostics['intent'] in ('FACT','DETAILED'):
+                    diagnostics['intent'] = 'LIST'
+                if kind and diagnostics['intent'] in ('FACT','IDENTIFIER','LIST'):
+                    selected = preserve(question, ranked, selected)
         diagnostics['selected_count'] = len(selected)
+        if retrieval_only:
+            candidates = trace.get('candidates', [])
+            final = [dict(document_id=c.document_id, chunk_id=c.pk) for _, _, c, _ in selected]
+            if scope_token(user) != acl_at_start or not sources_allowed(user, candidates + final):
+                raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
+            return candidates, final
         # Build BOTH displayed source references and LLM context here.
         with timing.measure('context_build'):
             sources = [{
@@ -416,6 +450,9 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
                         else:
                             result, metadata = routing.openai_answer(user, configured, route, cloud_consent,
                                 question, context, selected, sources, acl_at_start)
+                            if evaluation:
+                                diagnostics['first_cloud'] = result
+                                diagnostics['first_incomplete'] = bool(metadata.get('incomplete'))
                             result = clean_answer(result) if advanced else result
                             route_info['api_calls'].append(metadata)
                             issues = answer_warnings(question, result, selected, sources)
@@ -452,10 +489,41 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
                         # No implicit cloud escalation or cross-provider cache fallback.
                         if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
                             raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
-                        result = answer(question, context) or 'Model nie zwrócił odpowiedzi.'
+                        if (advanced and grounded_enabled()
+                                and diagnostics['intent'] in ('FACT', 'IDENTIFIER', 'LIST')):
+                            from .grounded41932 import local_scope
+                            with local_scope([c.text for _, _, c, _ in selected], diagnostics):
+                                result = answer(question, context)
+                        else:
+                            result = answer(question, context) or 'Model nie zwrócił odpowiedzi.'
                         route_info.update(actual_provider='ollama', actual_model=llm_identifier())
                         if advanced:
                             result = clean_answer(result)
+                        if diagnostics.get('grounded'):
+                            if diagnostics['grounded']['mode'] == 'abstain':
+                                cache_write = False
+                        elif citation_only(result):
+                            if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
+                                raise PermissionDenied('Uprawnienia do dokumentów uległy zmianie.')
+                            diagnostics['citation_retry'] = result
+                            retry_question = question + (
+                                '\nPopraw format. Podaj konkretną informację z tekstu źródła, '
+                                'następnie numer tego źródła w nawiasach kwadratowych. '
+                                'Jeśli brak informacji, powiedz to wprost.')
+                            try:
+                                retry = clean_answer(answer(retry_question, context) or '')
+                            except routing.ai.AIProviderError:
+                                retry = ''
+                            refs = re.findall(r'\[(\d{1,8})\]', retry)
+                            if (re.search(r'\w', re.sub(r'\[\d+\]', '', retry)) and refs
+                                    and all(1 <= int(n) <= len(sources) for n in refs)):
+                                result = retry
+                                diagnostics['citation_retry_used'] = True
+                            else:
+                                result = 'Model zwrócił sam przypis. Ponowienie nie dostarczyło odpowiedzi z poprawnym numerem źródła.'
+                                diagnostics['citation_retry_failed'] = True
+                                cache_write = False
+                        elif advanced:
                             missing = procedure_missing(question, result, selected)
                             if missing and llm_provider() == 'ollama' and getattr(settings, 'RAG_ADVANCED_RETRY', False):
                                 if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
@@ -492,6 +560,11 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
     if additional:
         diagnostics['quality']['status'] = 'warning'
         diagnostics['quality']['warnings'].append('Możliwe pominięte dane: ' + ', '.join(additional) + '. Weryfikacja heurystyczna.')
+    if diagnostics.get('grounded', {}).get('mode') in ('quote', 'repair'):
+        diagnostics['quality']['warnings'].append(diagnostics['grounded']['label'] + '. Sprawdź treść źródła.')
+    if diagnostics.get('citation_retry_failed'):
+        diagnostics['quality']['status'] = 'warning'
+        diagnostics['quality']['warnings'].append(result)
     if route_info.get('answer_incomplete'):
         diagnostics['quality']['status'] = 'warning'
         diagnostics['quality']['warnings'].append('API zgłosiło niekompletną odpowiedź. Sprawdź limit tokenów i źródła.')

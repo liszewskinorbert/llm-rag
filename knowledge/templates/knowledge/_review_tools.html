@@ -1,0 +1,136 @@
+<style>
+.lab419 .qa-browser{--shift:155px}
+.lab419 .qa-browser .qa-case{scroll-margin-top:var(--shift)}
+.lab419 .qa-browser [hidden]{display:none!important}
+.lab419 .qa-tools{background:#121f34;border:1px solid #3b506c;border-radius:14px;padding:12px;box-shadow:0 6px 16px #050e1d44}
+@media(min-height:600px) and (min-width:720px){.qa-tools{position:sticky;top:6px;z-index:3}}
+.lab419 .qa-tabs,.lab419 .qa-search{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lab419 .qa-search{margin-top:11px;gap:9px}
+.lab419 .qa-search input{flex:1 1 235px;box-sizing:border-box;min-width:0;font:inherit;font-size:14px}
+.lab419 .qa-tools button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:7px 10px;background:#1a2c46;color:#d4e4ff;border:1px solid #354d6b;font-size:13px;font-weight:600;cursor:pointer}
+.lab419 .qa-tools button:not(:disabled):hover{background:#2c4363}
+.lab419 .qa-tools button[aria-pressed=true]{color:#072520;background:#95f0db;border-color:#95f0db}
+.lab419 .qa-tools button:disabled{opacity:.48;cursor:default}
+.qa-tabs b{font-variant-numeric:tabular-nums;padding:1px 5px;background:#778faa35;border-radius:4px}
+.qa-search output{font-size:13px;color:#cbd9ee;font-variant-numeric:tabular-nums}
+.qa-tools .qa-empty{margin:12px 0 0;color:#ffdc91}
+.lab419 .qa-case[tabindex]:focus{outline:2px solid #88b8fd;outline-offset:2px}
+@media(max-width:719px){.qa-search input{flex-basis:100%}.lab419 .qa-tabs button{font-size:12px;padding:6px 8px}.lab419 .qa-tools{margin-inline:-10px}.qa-search output{width:100%}.lab419 .qa-browser{--shift:12px}}
+@media print{.qa-tools{display:none}}
+</style>
+<div class="qa-tools" hidden>
+  <div class="qa-tabs" role="group" aria-label="Filtruj próby">
+    <button type="button" data-kind="all">Wszystkie <b></b></button>
+    <button type="button" data-kind="check">Do sprawdzenia <b></b></button>
+    <button type="button" data-kind="lost">Regresje <b></b></button>
+    {% if run419.config.mode != 'Retrieval' %}<button type="button" data-kind="fallback">Cytaty zastępcze <b></b></button><button type="button" data-kind="deep">DeepEval · sprawdź lub błąd <b></b></button>{% endif %}
+    <button type="button" data-kind="error">Błędy <b></b></button>
+    <button type="button" data-kind="ok">Zaliczone <b></b></button>
+    {% if run419.config.mode != 'Retrieval' and not web419 and run419.state != 'running' %}<button type="button" data-kind="pending">Bez oceny <b></b></button>{% endif %}
+  </div>
+  <div class="qa-search">
+    <input type="search" aria-label="Szukaj w pytaniach i odpowiedziach" autocomplete="off" placeholder="Szukaj w pytaniach i odpowiedziach">
+    <button type="button" data-reset>Wyczyść</button>
+    <output aria-live="polite"></output>
+    <button type="button" data-prev>↑ Poprzednia</button>
+    <button type="button" data-next>↓ Następna</button>
+  </div>
+  <p class="qa-empty" hidden>Brak pasujących prób. Zmień filtr lub wyczyść wyszukiwanie.</p>
+</div>
+<script>
+(() => {
+  const toolbar = document.currentScript.previousElementSibling;
+  const panel = toolbar.closest('.lab419');
+  const cards = [...panel.querySelectorAll('.qa-case')];
+  if (!cards.length) return;
+  const group = document.createElement('div');
+  group.className = 'qa-browser';
+  cards[0].before(group);
+  group.append(toolbar, ...cards);
+  const tabs = [...toolbar.querySelectorAll('[data-kind]')];
+  const input = toolbar.querySelector('input');
+  const prev = toolbar.querySelector('[data-prev]');
+  const next = toolbar.querySelector('[data-next]');
+  const reset = toolbar.querySelector('[data-reset]');
+  const fold = s => s.toLocaleLowerCase('pl').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ł/g,'l').replace(/\s+/g,' ').trim();
+  const records = cards.map(card => {
+    const meta = card.querySelector('.qa-meta').dataset;
+    const kinds = ['all', meta.result];
+    if (meta.deep) kinds.push('deep');
+    if (meta.fallback) kinds.push('fallback');
+    if (meta.lost) kinds.push('lost');
+    if (!meta.reviewed && card.querySelector('.qa-review')) kinds.push('pending');
+    card.tabIndex = -1;
+    return {card, kinds, text:fold([...card.querySelectorAll('.qa-question dd,.qa-initial dd,.qa-answer dd')].map(e => e.textContent).join(' '))};
+  });
+  const stateKey = 'rag419-review-' + cards[0].id + '-{{ run419.pk|escapejs }}';
+  let kind='all', visible=[], cursor=-1;
+  const caption = toolbar.querySelector('output');
+  function controls(){
+    prev.disabled = cursor<=0;
+    next.disabled = cursor>=visible.length-1;
+    caption.textContent = cursor<0 ? 'Widoczne '+visible.length+' z '+cards.length :
+      'Próba '+(cursor+1)+' z '+visible.length;
+  }
+  function filter(){
+    const value=fold(input.value);
+    const matches=records.filter(r => r.text.includes(value));
+    for (const tab of tabs) {
+      tab.setAttribute('aria-pressed',String(tab.dataset.kind===kind));
+      tab.querySelector('b').textContent=matches.filter(r=>r.kinds.includes(tab.dataset.kind)).length;
+    }
+    visible = matches.filter(r => r.kinds.includes(kind)).map(r=>r.card);
+    const included = new Set(visible);
+    cards.forEach(card => card.hidden=!included.has(card));
+    cursor=-1;
+    reset.disabled=kind==='all' && input.value==='';
+    toolbar.querySelector('.qa-empty').hidden=visible.length>0;
+    controls();
+  }
+  function go(index){
+    if (!visible[index]) return;
+    cursor=index;
+    controls();
+    visible[index].focus({preventScroll:true});
+    visible[index].scrollIntoView({block:'start'});
+  }
+  function change(){
+    const sticky=toolbar.getBoundingClientRect().top<=8;
+    filter();
+    if (sticky) group.scrollIntoView({block:'start'});
+  }
+  tabs.forEach(tab=>tab.addEventListener('click',()=>{kind=tab.dataset.kind;change();}));
+  reset.onclick=()=>{kind='all';input.value='';change();input.focus({preventScroll:true});};
+  input.oninput=change;
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go(0);}};
+  prev.onclick=()=>go(cursor-1);
+  next.onclick=()=>go(cursor+1);
+  // Remember only the selected filter for one review POST, never search text or content.
+  for(const form of group.querySelectorAll('form.qa-review')){
+    form.addEventListener('submit',()=>{
+      try{sessionStorage.setItem(stateKey,kind);}catch{}
+    });
+  }
+  try{
+    const saved=sessionStorage.getItem(stateKey);
+    sessionStorage.removeItem(stateKey);
+    if(/^#case\d+$/.test(location.hash) && tabs.some(t=>t.dataset.kind===saved)) kind=saved;
+  }catch{}
+  toolbar.hidden=false;
+  function size(){
+    group.style.setProperty('--shift',getComputedStyle(toolbar).position==='sticky' ?
+      (toolbar.offsetHeight+18)+'px':'12px');
+  }
+  filter();
+  size();
+  if(window.ResizeObserver) new ResizeObserver(size).observe(toolbar);
+  window.addEventListener('resize',size);
+  const current=cards.findIndex(c=>'#'+c.id===location.hash);
+  if(current>=0){
+    const same=visible.indexOf(cards[current]);
+    const following=visible.findIndex(c=>cards.indexOf(c)>current);
+    if(visible.length) go(same>=0?same:following>=0?following:0);
+    else toolbar.scrollIntoView({block:'start'});
+  }
+})();
+</script>

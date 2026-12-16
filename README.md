@@ -1,4 +1,4 @@
-# LLM-RAG 4.19.2
+# LLM-RAG 4.19.5.2
 
 Polskojęzyczna baza wiedzy w Django 5.2. Użytkownik zadaje pytanie, a aplikacja wyszukuje fragmenty dostępnych mu dokumentów i pokazuje je obok odpowiedzi. Lokalny wariant korzysta z Ollama i SQLite. Opcjonalna integracja z OpenAI może przekazywać pytania i kontekst poza komputer.
 
@@ -7,7 +7,7 @@ Polskojęzyczna baza wiedzy w Django 5.2. Użytkownik zadaje pytanie, a aplikacj
 - Import TXT, Markdown, DOCX i PDF z warstwą tekstową, synchronizacja folderów i kolejka indeksowania.
 - Wyszukiwanie hybrydowe, pamięć podręczna embeddingów i odpowiedzi, ranking fragmentów oraz cytowanie źródeł.
 - Uprawnienia działowe, weryfikacja dokumentów i obsługa konfliktów w bazie wiedzy.
-- Laboratorium RAG z seriami pytań, eksportem CSV i PDF oraz klasyfikacją błędów w wersji 4.19.2. Kody diagnostyczne wskazują możliwą przyczynę błędu. Wyniki warto sprawdzić w źródłach.
+- Laboratorium RAG z seriami pytań, eksportem CSV i PDF oraz klasyfikacją błędów. Kody diagnostyczne wskazują możliwą przyczynę błędu. Wyniki warto sprawdzić w źródłach.
 
 ## Uruchomienie lokalne na Windows
 
@@ -38,6 +38,66 @@ Dodaj plik TXT z jednym zdaniem „Przegląd serwera odbywa się w środę o 17.
 .\.venv\Scripts\python.exe manage.py test knowledge rag_accounts site_controls
 .\.venv\Scripts\python.exe manage.py rag419 --help
 ```
+
+## Jak ocenić samo wyszukiwanie
+
+W panelu [Ewaluacja](http://127.0.0.1:8000/quality/) zaznacz **Tylko wyszukiwanie**, wybierz pytania naturalne i uruchom serię. Alternatywnie użyj terminala z aktywnym środowiskiem Python. Podstaw nazwę swojego aktywnego superadministratora.
+
+```powershell
+python manage.py rag419 --user admin --retrieval-only --limit 20 --preview
+python manage.py rag419 --user admin --retrieval-only --limit 20 --label "Pierwszy pomiar"
+```
+
+Podgląd pokazuje pytania. Właściwy test wymaga gotowych dokumentów i lokalnego modelu embeddingów. Pomija generowanie, historię pytań i cache odpowiedzi. Wyniki pozostają w laboratorium, skąd można pobrać CSV i PDF. Aby powtórzyć serię na tym samym indeksie, użyj przycisku w panelu lub dodaj `--repeat ID` zamiast limitu, zachowując `--retrieval-only`. Opcja `--openai` jest w tym trybie wykluczona.
+
+### Jak czytać wyniki
+
+Każde pytanie ma jeden oznaczony dokument i opcjonalnie jeden oznaczony fragment. Pytania naturalne oraz pytania z lukami dostarczają obu oznaczeń. Tryb ręczny wymaga dokumentu. Pomijane są przypadki bez źródła i oczekiwane odmowy `@brak`. Błędy są liczone osobno i pomijane w średnich trafności.
+
+| Miara | Interpretacja |
+| --- | --- |
+| Recall@1, 5, 10 | Odsetek pytań, dla których wzorzec wystąpił w pierwszych K wynikach. |
+| Precision@1, 5, 10 | Liczba oznaczonych trafień podzielona przez K. Przy jednym wzorcu najwyższy wynik Precision@5 to 0,2. |
+| MRR | Średnia odwrotność pozycji wzorca w pełnym rankingu zakwalifikowanych kandydatów. Brak trafienia daje zero. |
+| Context Recall | Odsetek wzorców obecnych po selekcji i skróceniu kontekstu, mierzony po identyfikatorach. |
+| Czas | Pomiar w ms obejmuje wyszukanie i ocenę pojedynczej próby. |
+
+Dokumenty są liczone według pierwszego wystąpienia. Wysoki Recall@10 i niski Context Recall dla fragmentów sugerują utratę źródła przy wyborze kontekstu. Sprawdź identyfikatory w szczegółach próby. Inny fragment z równoważną treścią nie jest uznawany za oznaczone trafienie. Porównanie regresji sprawdza obecność wzorcowego fragmentu w końcowym kontekście, a gdy go nie oznaczono, obecność dokumentu.
+
+## Opcjonalna weryfikacja rankingu przez Ranx
+
+W aktywnym środowisku Django zainstaluj Ranx. Zastąp 3 numerem ukończonej serii wyszukiwania. Polecenie przelicza zapisany ranking TOP 10 bez wywoływania modelu.
+
+```powershell
+python -m pip install ranx==0.3.21
+python manage.py rag419 --user admin --score-run 3 --ranx
+```
+
+MAP@k przy jednym oznaczonym źródle odpowiada MRR@k. nDCG@k uwzględnia pozycję źródła z mniejszą karą za dalsze miejsca. Panel pokazuje też zmiany między seriami dla wspólnych prób bez błędów.
+
+## Pełna seria i ocena DeepEval
+
+Włącz panel ewaluacji i uruchom test jako aktywny superadministrator. Panel pokazuje pierwszą odpowiedź modelu, wynik po korektach, wymagane frazy i przyczyny użycia cytatu zastępczego. Seria zapisuje pytania, odpowiedzi i kontekst w lokalnej bazie.
+
+```powershell
+python manage.py rag419 --user admin --limit 20 --label "Test lokalny"
+```
+
+DeepEval jest opcjonalny. W katalogu projektu utwórz oddzielne środowisko. Pozostaw aktywne główne środowisko Django. Zastąp 8 numerem ukończonej serii z generowaniem i wybierz lokalnego sędziego z listy modeli Ollamy. Użycie tego samego modelu do generowania i oceny może zniekształcać wyniki.
+
+```powershell
+python -m venv .venv-deepeval
+.\.venv-deepeval\Scripts\python.exe -m pip install -r requirements-deepeval.txt
+ollama list
+python manage.py rag419 --user admin --deepeval 8 --judge qwen2.5:1.5b --limit 2
+```
+
+Na Linuksie instaluj zależności przez `.venv-deepeval/bin/python`. Proces oceny używa lokalnej Ollamy na porcie 11434. Domyślnie mierzy trafność odpowiedzi (Answer Relevancy) i zgodność z kontekstem (Faithfulness). Próg zaliczenia wynosi 70%. Oceny sędziego wymagają weryfikacji przez człowieka.
+
+- Usuń `--limit 2`, aby kontynuować serię. Dodaj `--preview`, aby sprawdzić zakres bez wywoływania modelu.
+- Opcja `--retry-errors` ponawia brakujące pomiary dla tego samego modelu, profilu i progu. Prawidłowo zmierzone 0% pozostaje wynikiem.
+- Użyj `--case-no 5 --rescore`, aby ponownie ocenić wybraną próbę i obejrzeć stwierdzenia oraz decyzje w panelu. Poprzedni wynik pozostaje w historii.
+- Opcja `--full-metrics` dodaje Hallucination oraz, gdy dostępny jest wzorzec, Contextual Precision, Contextual Recall i G-Eval. Dla Hallucination lepszy jest niższy wynik.
 
 ## Dane lokalne
 

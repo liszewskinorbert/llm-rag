@@ -1,0 +1,34 @@
+<h3>Wyszukiwanie bez generowania odpowiedzi</h3>
+<p>{{ run419.config.embedding }} · {{ run419.state }} · wykonano {{ stats419.n }}/{{ run419.cases|length }} · błędy {{ stats419.errors }} · średni czas {{ stats419.elapsed|default_if_none:"—" }} ms</p>
+<div style="overflow:auto">
+<table>
+<thead><tr><th>Źródła</th><th>Próby</th><th>Recall@1 / 5 / 10</th><th>Precision@1 / 5 / 10</th><th>MRR</th><th>Context Recall</th><th>MAP@5 / 10</th><th>nDCG@5 / 10</th></tr></thead>
+<tbody>{% for m in retrieval419 %}
+<tr><th>{{ m.title }}</th><td>{{ m.n }}</td><td>{{ m.r1 }} / {{ m.r5 }} / {{ m.r10 }}</td>
+<td>{{ m.p1 }} / {{ m.p5 }} / {{ m.p10 }}</td><td>{{ m.rr }}</td><td>{{ m.context }}</td>
+<td>{{ m.map5|default_if_none:"—" }} / {{ m.map10|default_if_none:"—" }}</td>
+<td>{{ m.ndcg5|default_if_none:"—" }} / {{ m.ndcg10|default_if_none:"—" }}</td></tr>
+{% empty %}<tr><td colspan="8">Brak pomiarów.</td></tr>{% endfor %}</tbody></table>
+</div>
+<p>Wartości od 0 do 1. Pomijamy błędy i brakujące oznaczenia. MRR mierzy pozycję źródła przed skróceniem kontekstu. Context Recall pokazuje, jak często źródło pozostało po selekcji.</p>
+<details><summary>Jak czytać MAP i nDCG?</summary>
+<p>Im bliżej 1, tym wyżej znajduje się wzorzec. Dla jednego wzorca na pytanie MAP@k jest równe MRR@k. nDCG łagodniej obniża wynik za dalszą pozycję. Wzorzec poza pierwszymi k wynikami daje zero.</p>
+<p>Panel liczy metryki lokalnie. Aby porównać je z ranx, po zakończeniu serii uruchom w terminalu</p>
+<code>python manage.py rag419 --user "{{ request.user.username }}" --score-run {{ run419.pk }} --ranx</code>
+</details>
+{% if ranking_diff %}<h4>Zmiana rankingu względem serii #{{ diff419.base }}</h4>
+<p>Porównanie obejmuje tylko wspólne próby bez błędów. Dodatnia zmiana oznacza poprawę.</p>
+<div style="overflow:auto"><table><thead><tr><th>Źródła</th><th>Miara</th><th>Poprzednio</th><th>Teraz</th><th>Zmiana</th></tr></thead>
+<tbody>{% for g in ranking_diff %}{% for name, old, new, delta in g.changes %}
+<tr><td>{{ g.title }} ({{ g.n }})</td><td>{{ name }}</td><td>{{ old }}</td><td>{{ new }}</td><td>{{ delta|stringformat:"+.5f" }}</td></tr>
+{% endfor %}{% endfor %}</tbody></table></div>{% endif %}
+{% if diff419 %}<p>Zmiany trafień w kontekście względem #{{ diff419.base }} · regresje {{ diff419.lost|length }} · poprawy {{ diff419.gained|length }}</p>{% endif %}
+{% if run419.state == 'done' and not index_changed %}<form method="post" action="?run={{ run419.pk }}">{% csrf_token %}<button name="action" value="repeat">Powtórz wyszukiwanie</button></form>{% endif %}
+{% for r in run419.rows %}
+<article class="qa-case" id="case{{ forloop.counter0 }}" aria-labelledby="question-{{ forloop.counter0 }}">
+{% include "knowledge/_qa41933.html" with retrieval=True %}
+{% if not r.error %}<details><summary>Pozycje i wybrane fragmenty</summary>
+<p>Dokument #{{ r.doc }} · pozycja {{ r.doc_rank|default:"—" }}. Fragment {{ r.ref_chunk|default:"bez wzorca" }} · pozycja {{ r.chunk_rank|default:"—" }}.</p>
+<p>Dokumenty TOP 10 · {{ r.doc_ids|join:", "|default:"—" }}<br>Fragmenty TOP 10 · {{ r.chunk_ids|join:", "|default:"—" }}<br>Fragmenty w kontekście · {{ r.context_ids|join:", "|default:"—" }}</p>
+</details>{% endif %}</article>
+{% endfor %}
