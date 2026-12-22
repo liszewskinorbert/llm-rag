@@ -1,0 +1,27 @@
+# Linux only. Layer on compose.yaml and compose.ollama.yaml, see docs/radeon.md.
+x-render: &render
+  devices:
+    - "${RAG_RENDER_DEVICE:-/dev/dri/renderD128}:${RAG_RENDER_DEVICE:-/dev/dri/renderD128}:rw"
+  group_add:
+    - "${RAG_RENDER_GID:?Ustaw RAG_RENDER_GID na numer grupy urządzenia renderD}"
+
+services:
+  app:
+    <<: *render
+    build:
+      args:
+        INSTALL_RADEON: "1"
+    environment:
+      RAG_GPU_PROFILE: "r9_290"
+      RAG_OLLAMA_GPU_LAYERS: "${RAG_OLLAMA_GPU_LAYERS:-12}"
+      RAG_OPENCL_MIN_PAIRS: "${RAG_OPENCL_MIN_PAIRS:-64}"
+      RAG_OPENCL_DEVICE: "${RAG_OPENCL_DEVICE:-}"
+      RAG_RADEON_OPENCL: "${RAG_RADEON_OPENCL:-1}"
+      RUSTICL_ENABLE: "radeonsi"
+      XDG_CACHE_HOME: "/tmp/.cache"
+  ollama:
+    <<: *render
+    environment:
+      OLLAMA_VULKAN: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"

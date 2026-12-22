@@ -1,8 +1,8 @@
-# LLM-RAG 4.20.0
+# LLM-RAG 4.20.1
 
 Polskojęzyczna baza wiedzy w Django 5.2. **Do dodania pierwszego dokumentu i znalezienia informacji wystarczy Python 3.11.** Możesz też uruchomić gotową konfigurację Dockera. Modele AI są opcjonalne w instalacji lokalnej.
 
-[Instrukcja importu i konfiguracji](docs/4.20.md) · [Uruchomienie w Dockerze](#docker) · [Weryfikacja jakości](#jak-ocenić-samo-wyszukiwanie)
+[Instrukcja importu i konfiguracji](docs/4.20.md) · [Radeon R9 290](docs/radeon.md) · [Uruchomienie w Dockerze](#docker) · [Weryfikacja jakości](#jak-ocenić-samo-wyszukiwanie)
 
 ## Pierwszy dokument
 
@@ -54,7 +54,7 @@ docker compose up --build -d --wait
 docker compose exec app python manage.py createsuperuser
 ~~~
 
-Aplikacja jest dostępna na [127.0.0.1:8000](http://127.0.0.1:8000/). Polecenie `docker compose down` zatrzymuje usługę i zachowuje dane. Wariant podstawowy używa SQLite i wyszukiwania tekstowego. Opcjonalny [PostgreSQL i OCR](docs/4.20.md#docker-z-postgresql-i-ocr) można włączyć dla nowej instalacji. Kontener ma własny adres lokalny. Instalacja Ollamy na hoście nie udostępnia automatycznie modeli wewnątrz kontenera.
+Aplikacja jest dostępna na [127.0.0.1:8000](http://127.0.0.1:8000/). Polecenie `docker compose down` zatrzymuje usługę i zachowuje dane. Wariant podstawowy używa SQLite i wyszukiwania tekstowego. Opcjonalny [PostgreSQL i OCR](docs/4.20.md#docker-z-postgresql-i-ocr) można włączyć dla nowej instalacji. Kontener ma własny adres lokalny. Możesz dodać [Ollamę w tym samym środowisku sieciowym](docs/radeon.md#docker-na-linuksie). Przy pracy na CPU wystarczy uruchomić `docker compose -f compose.yaml -f compose.ollama.yaml up --build -d --wait`. Wariant dla Radeona na Linuksie korzysta dodatkowo z `compose.radeon.yaml`.
 
 ## Pytania do AI
 
@@ -67,6 +67,17 @@ ollama list
 ~~~
 
 W zakładce **Dokumenty** rozwiń **Stan lokalnych modeli AI**. Przy gotowym pliku tekstowym otwórz menu **•••** i wybierz **Dodaj indeks AI**. Po zakończeniu kliknij **Zapytaj** i porównaj odpowiedź z cytowanym fragmentem. Jeśli tworzenie indeksu AI się nie uda, wcześniej opublikowany indeks tekstowy pozostanie dostępny.
+
+## AMD Radeon R9 290
+
+W instalacji lokalnej ustaw `RAG_GPU_PROFILE=r9_290` w pliku `.env` obok `manage.py`. W aktywnym środowisku Pythona wykonaj poniższe polecenia i uruchom ponownie aplikację.
+
+~~~console
+python -m pip install --only-binary=:all: -r requirements-radeon.txt
+python manage.py radeon
+~~~
+
+OpenCL przyspiesza porównywanie wektorów, jeśli sterownik wykrywa kartę i test obliczeń się powiedzie. Czas na swoim komputerze zmierz przez `python manage.py radeon --benchmark`. **Modele Ollamy wymagają osobnego uruchomienia z eksperymentalną obsługą Vulkan**. [Instrukcja dla Windows i Linuksa](docs/radeon.md) opisuje start, test pamięci karty i powrót do CPU.
 
 ## Sprawdzenie instalacji
 

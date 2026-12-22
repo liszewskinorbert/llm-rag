@@ -8,6 +8,8 @@ import re
 import unicodedata
 from collections import Counter
 
+from .radeon import max_cosines
+
 RANKING_VERSION = 'v4.14.4-adaptive-context-1'
 
 
@@ -253,7 +255,7 @@ def _redundancy(candidate, selected):
 def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
                 min_similarity=0.35, *, min_sources=1,
                 relative_cutoff=0.50, context_char_budget=6500,
-                advanced=False, trace=None, variant_vectors=(), lemma=None):
+                advanced=False, trace=None, variant_vectors=(), lemma=None, metrics=None):
     """Return [(cosine, lexical, chunk, detail), ...] in evidence order.
 
     Candidate pooling is the union of cosine, BM25 and exact-id leaders;
@@ -270,13 +272,13 @@ def rank_chunks(query, query_vector, chunks, top_k=3, candidate_limit=20,
     n = len(chunks)
     named_docs = _named_documents(query, chunks)
     scope = _scope(query)
-    comparison = scope == 'comparison'
     # With a specific name, exclude unrelated HR/HelpDesk snippets; preserve
     # all matched CVs for comparisons (never limit to the first person).
     focused_docs = set(named_docs) if named_docs else set()
     topic = _topic(query)
-    cos = [cosine(query_vector, c.vector) for c in chunks]
-    variant_cos = [max((cosine(v, c.vector) for v in variant_vectors), default=0.0) for c in chunks] if advanced else [0.0]*n
+    vectors = [c.vector for c in chunks]
+    cos = max_cosines([query_vector], vectors, cosine, trace=metrics)
+    variant_cos = max_cosines(variant_vectors, vectors, cosine) if advanced and variant_vectors else [0.0]*n
     semantic = [max(a, .92*b) for a,b in zip(cos, variant_cos)] if advanced and variant_vectors else cos
     lex = [lexical_score(query, _text(c)) for c in chunks]
     bm25 = bm25_scores(query, chunks)

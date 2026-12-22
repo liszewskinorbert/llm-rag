@@ -391,7 +391,7 @@ def document_text(request, pk):
 @require_GET
 @never_cache
 def models_status(request):
-    return JsonResponse(model_inventory())
+    return JsonResponse(model_inventory(include_compute=True))
 
 
 def spawn_job(request, document=None, *, retry=False, upgrade=False, document_ids=None):

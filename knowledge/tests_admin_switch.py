@@ -31,6 +31,7 @@ class ProviderSwitchTests(TestCase):
         self.assertEqual(opts['num_thread'],3)
 
     @patch('knowledge.ai_providers.requests.post')
+    @patch.dict('os.environ', RAG_GPU_PROFILE='')
     def test_local_embedding_does_not_inherit_chat_options(self,post):
         self.config.ollama_embed_extra={'num_thread':2}
         self.config.save()

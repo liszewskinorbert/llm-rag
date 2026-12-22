@@ -4,6 +4,7 @@ import requests
 from django.conf import settings
 from django.db import DatabaseError
 from . import ai_providers as ai
+from .ai_options import ollama_embedding_options
 from .models import EmbeddingCacheEntry
 from .embedding_cache_core import fingerprint, resolve, validate
 
@@ -17,7 +18,7 @@ def local_signature():
         return None
     model = cfg.ollama_embed_model if cfg else settings.OLLAMA_EMBED_MODEL
     endpoint = (cfg.ollama_url if cfg else settings.OLLAMA_URL).rstrip('/')
-    options = cfg.ollama_embed_extra if cfg else {}
+    options = ollama_embedding_options(cfg)
     try:
         if not ai.is_local_ollama(endpoint):
             return None
@@ -35,7 +36,7 @@ def local_signature():
                and isinstance(m.get('digest'), str) and m['digest']}
     if len(digests) != 1:
         return None
-    return fingerprint({'schema': 1, 'provider': 'ollama', 'endpoint': endpoint,
+    return fingerprint({'schema': 2, 'provider': 'ollama', 'endpoint': endpoint,
                         'model': name, 'digest': digests.pop(), 'options': options or {},
                         'epoch': getattr(settings, 'RAG_EMBED_CACHE_EPOCH', '1')})
 

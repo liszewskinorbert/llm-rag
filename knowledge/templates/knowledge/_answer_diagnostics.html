@@ -3,6 +3,7 @@
 Wybrana ścieżka: <strong>{{ diagnostics.provider }}</strong> · Model odpowiedzi: <code>{{ diagnostics.model }}</code><br>
 {% if diagnostics.routing.answer_from_cache %}Odpowiedź z cache Django — nie wykonano nowego wywołania generującego.{% elif diagnostics.routing.actual_provider == 'none' %}Nie wykonano generowania LLM.{% elif diagnostics.routing.actual_provider == 'openai' %}Model zwrócony przez API: <code>{{ diagnostics.routing.actual_model|default:"nie podano" }}</code>{% else %}Użyto lokalnej Ollamy: <code>{{ diagnostics.routing.actual_model }}</code>{% endif %}</p>
 <p>Embeddingi: {{ diagnostics.routing.embedding_provider }} / <code>{{ diagnostics.routing.embedding_model }}</code><br>
+{% if diagnostics.similarity_backend %}Podobieństwo wektorów obliczono przez <strong>{{ diagnostics.similarity_backend }}</strong>.<br>{% endif %}
 Zgoda dla pytania: {{ diagnostics.routing.cloud_requested|yesno:"tak,nie" }} · Chmura dopuszczona: {{ diagnostics.routing.cloud_allowed|yesno:"tak,nie" }}<br>
 Wybrane działy: {% for d in diagnostics.routing.departments %}{{ d }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}<br>
 Powód: {{ diagnostics.routing.reason }}</p>

@@ -1,0 +1,3 @@
+# Optional. Also install the OpenCL runtime supplied by the GPU driver.
+numpy>=1.26,<3
+pyopencl>=2024.3,<2027

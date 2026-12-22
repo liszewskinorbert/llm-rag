@@ -1,7 +1,7 @@
 # cpu_rag department ACL v1
 """Wyszukiwanie hybrydowe w ramach dokumentów zalogowanego użytkownika.
 
-Uwaga: ranking wykonuje się w Pythonie, przeznaczony do małych lokalnych zbiorów.
+Ranking może opcjonalnie używać OpenCL do porównywania wektorów.
 """
 import math
 import os
@@ -396,7 +396,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
                 candidate_limit=getattr(settings, 'RAG_CANDIDATES', 20),
                 min_similarity=settings.RAG_MIN_SIMILARITY,
                 advanced=advanced, trace=trace if detailed else None,
-                variant_vectors=query_vectors[1:], lemma=morphology.state()[0],
+                variant_vectors=query_vectors[1:], lemma=morphology.state()[0], metrics=diagnostics,
             )
 
         from .compact419 import compact, intent

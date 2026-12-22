@@ -1,6 +1,8 @@
 """Dostawcy AI ustawiani przez /admin/. .env nie steruje wyborem modeli.
 Przy braku zapisanego rekordu działa ustawienie domyślne Ollama.
 """
+import logging
+import math
 import ipaddress
 import socket
 import json
@@ -14,10 +16,19 @@ import requests
 from django.conf import settings
 from .models import AIConfiguration, SharedCloudAIConfiguration
 from .secret_store import decrypt_secret
-from .ai_options import ollama_chat_options
+from .ai_options import ollama_chat_options, ollama_embedding_options
+from . import radeon
+from .embedding_cache_core import validate as validate_vectors
 from .usage_monitor import tracked_post
 
+logger = logging.getLogger(__name__)
+
+
 class AIProviderError(RuntimeError):
+    pass
+
+
+class _EmbeddingTooLong(AIProviderError):
     pass
 
 
@@ -161,10 +172,13 @@ def embedding_identifier():
 
 def configuration_signature():
     cfg = current_config()
+    profile = ''
+    if radeon.enabled() and (cfg is None or 'ollama' in (cfg.llm_provider, cfg.embedding_provider)):
+        profile = f"-r9-290-{radeon.ollama_defaults()['num_gpu']}"
     if cfg is None:
-        return 'legacy-ollama-v1'
+        return 'legacy-ollama-v1' + profile
     local_revision = getattr(cfg, '_local_embedding_revision', None)
-    suffix = f'-local-embed-rev-{local_revision}' if local_revision is not None else ''
+    suffix = (f'-local-embed-rev-{local_revision}' if local_revision is not None else '') + profile
     return f'admin-{getattr(cfg, "_profile_owner_id", "local")}-rev-{cfg.revision}{suffix}'
 
 
@@ -214,6 +228,23 @@ def is_local_ollama(url):
         return False
 
 
+def _retry_on_cpu(response, payload):
+    """Retry explicit GPU failures once. Timeouts and unknown server errors are not retried."""
+    if not radeon.enabled() or response.status_code not in (500, 503):
+        return False
+    layers = payload.get('options', {}).get('num_gpu')
+    if not isinstance(layers, int) or layers <= 0:
+        return False
+    try:
+        error = response.json().get('error')
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(error, str) and any(marker in error.lower() for marker in (
+        'vulkan', 'out of device memory', 'error_out_of_device_memory', 'vram',
+        'gpu memory', 'gpu buffer', 'gpu allocation', 'no compatible gpu',
+    ))
+
+
 def _ollama(endpoint, payload, timeout=180):
     cfg = current_config()
     url = (cfg.ollama_url if cfg else settings.OLLAMA_URL).rstrip('/')
@@ -221,24 +252,82 @@ def _ollama(endpoint, payload, timeout=180):
         raise AIProviderError('Ollama może działać tylko lokalnie na http://127.0.0.1:11434.')
     try:
         result = requests.post(url + endpoint, json=payload, timeout=timeout, allow_redirects=False)
+        retry = _retry_on_cpu(result, payload)
+        if retry:
+            logger.warning("Ollama zgłosiła błąd GPU. Ponawiam lokalnie na CPU.")
+            cpu = {**payload, 'options': {**payload['options'], 'num_gpu': 0}}
+            result = requests.post(url + endpoint, json=cpu, timeout=timeout, allow_redirects=False)
+        if endpoint == '/api/embed' and result.status_code in (400, 413):
+            try:
+                error = result.json().get('error', '')
+            except (ValueError, AttributeError):
+                error = ''
+            if result.status_code == 413 or (isinstance(error, str) and 'input length exceeds' in error.lower()):
+                raise _EmbeddingTooLong(
+                    'Fragment przekracza limit modelu. Zmniejsz RAG_CHUNK_SIZE lub zwiększ num_batch dla embeddingów.'
+                )
         if result.status_code == 404:
             raise AIProviderError("Ollama nie znalazła modelu. Sprawdź listę modeli w Dokumentach.")
         if result.status_code in range(300, 400):
             raise AIProviderError("Nie można użyć przekierowania lokalnej Ollamy.")
         result.raise_for_status()
-        return result.json()
+        data = result.json()
+        if not isinstance(data, dict):
+            raise AIProviderError('Nieprawidłowa odpowiedź lokalnej Ollamy.')
+        if retry:
+            data['_rag_cpu_retry'] = True
+        return data
     except (requests.RequestException, ValueError) as exc:
         raise AIProviderError('Błąd połączenia z lokalną Ollama.') from exc
 
 
 def _ollama_embedding_payload(cfg, texts):
     model = cfg.ollama_embed_model if cfg else settings.OLLAMA_EMBED_MODEL
-    payload = {'model': model, 'input': texts}
-    if cfg and cfg.ollama_embed_extra:
-        payload['options'] = cfg.ollama_embed_extra
+    payload = {'model': model, 'input': texts, 'truncate': False}
+    options = ollama_embedding_options(cfg)
+    if options:
+        payload['options'] = options
     if cfg:
         payload['keep_alive'] = cfg.ollama_keep_alive or '0'
     return payload
+
+
+def _local_embeddings(cfg, texts):
+    """Preserve every input. Only split on an explicit local encoder context error."""
+    def encode(inputs):
+        result = _ollama('/api/embed', _ollama_embedding_payload(cfg, inputs), timeout=300)
+        vectors = result.get('embeddings')
+        try:
+            if not isinstance(vectors, list):
+                raise ValueError
+            return validate_vectors(vectors, len(inputs))
+        except ValueError as exc:
+            raise AIProviderError('Nieprawidłowe embeddingi od lokalnej Ollamy.') from exc
+
+    try:
+        return encode(texts)
+    except _EmbeddingTooLong as length_error:
+        # Isolate a long entry so that its neighbors keep their ordinary embeddings.
+        if len(texts) > 1:
+            return [_local_embeddings(cfg, [text])[0] for text in texts]
+        text = texts[0]
+        for count in (2, 4, 8, 16):
+            if count > len(text):
+                break
+            parts = [text[len(text)*i//count:len(text)*(i+1)//count] for i in range(count)]
+            try:
+                vectors = encode(parts)
+            except _EmbeddingTooLong:
+                continue
+            # Length-weighted mean, normalized to one vector for the original cited passage.
+            pooled = [math.fsum(len(part) * value for part, value in zip(parts, column))
+                      for column in zip(*vectors)]
+            norm = math.hypot(*pooled)
+            if not math.isfinite(norm) or not norm:
+                raise AIProviderError('Nie udało się połączyć wektorów długiego fragmentu.')
+            return [[value / norm for value in pooled]]
+        raise length_error
+
 
 def _ensure_enabled():
     cfg = current_config()
@@ -252,9 +341,7 @@ def embeddings(texts):
         return []
     cfg = current_config()
     if embedding_provider() == 'ollama':
-        payload = _ollama_embedding_payload(cfg, texts)
-        data = _ollama('/api/embed', payload, timeout=300)
-        vectors = data.get('embeddings')
+        vectors = _local_embeddings(cfg, texts)
     else:
         if cfg.embedding_provider == 'openai':
             url='https://api.openai.com/v1/embeddings'
@@ -313,7 +400,7 @@ def _duration_ms(ns):
 
 def _ollama_diagnostics():
     """Wyłącznie stałe dane testowe; pokazuje przesłane opcje, nie ujawnia sekretów."""
-    cfg = current_config() or AIConfiguration()
+    cfg = current_config() or AIConfiguration(ollama_chat_model=settings.OLLAMA_CHAT_MODEL)
     payload = _ollama_chat_payload(cfg, 'Jakie jest hasło testowe w dokumencie [1]? Odpowiedz jednym zdaniem.',
                                    '[1] test_polaczenia.txt: Hasło testowe to LATARNIA.')
     start = time.perf_counter()
@@ -324,6 +411,8 @@ def _ollama_diagnostics():
         raise AIProviderError('Model nie zwrócił odpowiedzi w teście lokalnym.')
     expected = ollama_chat_options(cfg)
     sent = payload['options']
+    if response.get('_rag_cpu_retry'):
+        sent = {**sent, 'num_gpu': 0}
     # Weryfikujemy pełną zgodność wysłanych wartości ze znormalizowanymi ustawieniami.
     checked = [{'name': key, 'saved': val, 'sent': sent.get(key),
                 'matches': key in sent and sent[key] == val}

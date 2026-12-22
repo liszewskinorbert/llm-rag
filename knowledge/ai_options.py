@@ -3,6 +3,7 @@ Nie pozwala na nadpisanie modelu, wiadomości, autoryzacji lub URL przez pola do
 """
 import math
 from django.core.exceptions import ValidationError
+from .radeon import ollama_defaults
 
 OLLAMA_ADVANCED = {'num_thread': int, 'num_batch': int, 'num_gpu': int, 'main_gpu': int,
                    'num_keep': int, 'use_mmap': bool, 'use_mlock': bool, 'low_vram': bool,
@@ -71,4 +72,9 @@ def ollama_chat_options(cfg):
        'mirostat_tau': cfg.ollama_mirostat_tau}
     if cfg.ollama_seed is not None: options['seed']=cfg.ollama_seed
     if cfg.ollama_stop.strip(): options['stop']=[x.strip() for x in cfg.ollama_stop.splitlines() if x.strip()]
-    return {**options, **cfg.ollama_chat_extra}
+    return {**ollama_defaults(), **options, **cfg.ollama_chat_extra}
+
+
+def ollama_embedding_options(cfg):
+    overrides = getattr(cfg, 'ollama_embed_extra', None) or {}
+    return {**ollama_defaults(embedding=True), **overrides}

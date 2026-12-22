@@ -18,6 +18,7 @@
 !templates/**/*
 !requirements.txt
 !requirements-container.txt
+!requirements-radeon.txt
 !docker-entrypoint.sh
 **/__pycache__/
 **/*.pyc

@@ -12,6 +12,7 @@ from .ai_providers import _request, decrypt_secret, local_test_scope, ai_scope, 
 
 from . import conflict_resolution as resolution
 from . import review_convergence as convergence
+from .radeon import max_cosines
 
 logger = logging.getLogger(__name__)
 
@@ -181,11 +182,8 @@ def candidates(doc, user, text):
         vec = document_embeddings(doc, inputs, embeddings)
     if len(vec)!=len(inputs) or not vec or any(not v or len(v)!=len(vec[0]) for v in vec):
         raise ValidationError('Niepoprawne embeddingi porównania.')
-    scores=[]
-    for i,c in enumerate(old):
-        score=max(cosine(v,vec[len(sections)+i]) for v in vec[:len(sections)])
-        scores.append((score,c))
-    ranked=sorted(scores,key=lambda x:x[0],reverse=True)
+    similarities = max_cosines(vec[:len(sections)], vec[len(sections):], cosine)
+    ranked = sorted(zip(similarities, old), key=lambda x: x[0], reverse=True)
     out=[]; seen=Counter()
     for score,c in ranked:
         if seen[c['document_id']]>=3: continue

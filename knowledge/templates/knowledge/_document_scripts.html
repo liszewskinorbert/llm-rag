@@ -159,16 +159,27 @@
   const inventory = document.getElementById('model-status');
   if (inventory) {
     const status = inventory.querySelector('[role=status]');
+    const radeon = inventory.querySelector('[data-radeon]');
     async function check() {
+      radeon.hidden = true;
       status.textContent = 'Sprawdzam modele…';
       try {
         const response = await fetch(inventory.dataset.url, {cache:'no-store'});
         if (!response.ok || response.redirected) throw new Error();
         const data = await response.json();
+        if (data.opencl) {
+          const info = data.opencl;
+          radeon.textContent = 'Profil Radeon R9 290 · ' + (info.active
+            ? 'OpenCL działa na ' + info.detail + '. Próg to ' + info.min_pairs + ' porównań.'
+            : 'Porównania na CPU. ' + info.detail);
+          radeon.hidden = false;
+        }
         if (data.reason) { status.textContent = data.reason; return; }
-        const label = (name, available) => name + (available ? ' — dostępny' : ' — brak modelu');
-        status.textContent = 'Indeksowanie: ' + label(data.embed_name, data.embed) +
-          '. Odpowiedzi: ' + label(data.chat_name, data.chat) + '.';
+        const label = (name, available, memory) => name + (available
+          ? ' — dostępny' + (memory ? ' (' + memory + ')' : '')
+          : ' — brak modelu');
+        status.textContent = 'Indeksowanie: ' + label(data.embed_name, data.embed, data.memory?.embed) +
+          '. Odpowiedzi: ' + label(data.chat_name, data.chat, data.memory?.chat) + '.';
       } catch {
         status.textContent = 'Nie udało się sprawdzić stanu. Odśwież stronę lub zaloguj się ponownie.';
       }

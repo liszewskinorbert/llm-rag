@@ -1,0 +1,26 @@
+# Ollama shares the app's network namespace. The model API stays on loopback.
+services:
+  app:
+    environment:
+      OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-qwen2.5:1.5b}"
+      OLLAMA_EMBED_MODEL: "${OLLAMA_EMBED_MODEL:-qwen3-embedding:0.6b}"
+  ollama:
+    image: ollama/ollama:0.40.25
+    command: ["serve"]
+    network_mode: "service:app"
+    environment:
+      OLLAMA_HOST: "127.0.0.1:11434"
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama_models:/root/.ollama
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      start_period: 15s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  ollama_models:

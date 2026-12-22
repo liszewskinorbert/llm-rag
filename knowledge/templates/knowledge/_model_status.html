@@ -2,7 +2,16 @@
   <summary>Stan lokalnych modeli AI</summary>
   <div class="stack" style="margin-top:12px">
     <p role="status">Rozwiń panel, aby sprawdzić dostępność modeli.</p>
+    <div data-radeon hidden class="hint" aria-live="polite"></div>
     <div class="row"><button type="button" class="compact">Sprawdź ponownie</button></div>
-    <small>Sprawdzamy listę modeli w Ollamie. Nie wysyłamy dokumentów ani pytań. Wyszukiwanie tekstowe działa niezależnie od modeli.</small>
+    <small>Sprawdzamy modele lokalnie, bez przesyłania dokumentów ani pytań. Wyszukiwanie tekstowe działa niezależnie od modeli.</small>
+    {% if request.user.is_superuser %}
+    <details style="overflow-wrap:anywhere">
+      <summary>Jak włączyć AMD Radeon R9 290?</summary>
+      <p>W instalacji lokalnej dodaj <code>RAG_GPU_PROFILE=r9_290</code> do pliku <code>.env</code> i uruchom ponownie aplikację oraz kolejkę.</p>
+      <p>Do porównań OpenCL zainstaluj <code>requirements-radeon.txt</code>. Wykonaj <code>python manage.py radeon</code>, aby sprawdzić sterownik.</p>
+      <p>Uruchomienie modeli z Vulkan, test pamięci i instrukcję dla Dockera znajdziesz w <code>docs/radeon.md</code>.</p>
+    </details>
+    {% endif %}
   </div>
 </details>
