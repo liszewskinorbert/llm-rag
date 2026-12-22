@@ -5,6 +5,11 @@
 .rag-nav a:hover,.rag-nav a:focus-visible {background:#e8f0fb;outline:2px solid #3263bb;outline-offset:1px}
 .rag-nav a[aria-current=page] {background:#214d9c;color:#fff}
 .rag-nav .rag-nav-admin {margin-inline-start:auto}
+@media (max-width:560px) {
+  .rag-nav {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.25rem;padding:.4rem}
+  .rag-nav a {justify-content:center;text-align:center;padding:.5rem .3rem;font-size:.86rem}
+  .rag-nav .rag-nav-admin {margin-inline-start:0}
+}
 </style>
 <nav class="rag-nav" aria-label="Menu aplikacji">
   <a href="{% url 'home' %}"{% if rag_site_route == 'home' %} aria-current="page"{% endif %}>Pytania</a>

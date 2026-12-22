@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>{% block title %}Dokumenty{% endblock %} · Baza wiedzy</title>
+  {% include "knowledge/_theme_public.html" %}
+  {% include "knowledge/_document_style.html" %}
+</head>
+<body class="rag-ui library">
+<main>
+  {% include "site_controls/navigation.html" %}
+  {% block heading %}{% endblock %}
+  {% if step %}
+  <ol id="rag-workflow" class="steps" aria-label="Etapy dodawania">
+    <li {% if step == 1 %}aria-current="step"{% else %}class="done"{% endif %}><span>1</span>Dodawanie</li>
+    <li {% if step == 2 %}aria-current="step"{% elif step == 3 %}class="done"{% endif %}><span>2</span>Sprawdzenie</li>
+    <li {% if step == 3 %}aria-current="step"{% endif %}><span>3</span>W bibliotece</li>
+  </ol>
+  {% endif %}
+  {% for message in messages %}
+    <div class="notice {{ message.tags }}" role="{% if message.level >= 30 %}alert{% else %}status{% endif %}">{{ message }}</div>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

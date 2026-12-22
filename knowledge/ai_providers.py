@@ -150,7 +150,6 @@ def embedding_identifier():
         # Zachowuje zgodność ze starymi wektorami, jeśli model i endpoint się nie zmieniły.
         if cfg.ollama_url.rstrip('/') == 'http://127.0.0.1:11434':
             return cfg.ollama_embed_model
-        import hashlib
         return 'ollama:' + cfg.ollama_embed_model + ':' + hashlib.sha256(cfg.ollama_url.encode()).hexdigest()[:10]
     if cfg.embedding_provider == 'openai':
         if not cfg.embedding_api_extra:
@@ -194,41 +193,38 @@ def _request(url, key, payload, timeout=120):
             'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
             timeout=timeout, allow_redirects=False)
         response.raise_for_status()
-        if response.status_code in (301,302,303,307,308):
+        if response.status_code in range(300, 400):
             raise AIProviderError('Przekierowania API są niedozwolone.')
         return response.json()
     except requests.HTTPError as exc:
         code = exc.response.status_code if exc.response is not None else 'HTTP'
-        if exc.response is not None:
-            try:
-                api_error = exc.response.json().get("error", {})
-
-                print(
-                    "OPENAI API ERROR:",
-                    "HTTP =", code,
-                    "| TYPE =", api_error.get("type"),
-                    "| CODE =", api_error.get("code"),
-                    "| PARAM =", api_error.get("param"),
-                    "| MESSAGE =", api_error.get("message")
-                )
-
-            except (ValueError, AttributeError):
-                print(
-                    "OPENAI API ERROR: brak szczegółów JSON"
-                )
+        # Remote error bodies can echo private prompts or key fragments.
         raise AIProviderError(f'API zwróciło HTTP {code}. Sprawdź model, dostęp i rozliczenia.') from exc
     except (requests.RequestException, ValueError) as exc:
         raise AIProviderError('Nie udało się połączyć z API lub przetworzyć odpowiedzi JSON.') from exc
 
 
+def is_local_ollama(url):
+    try:
+        parsed = urlparse(url.rstrip("/"))
+        return (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+                and parsed.port == 11434 and parsed.username is None and parsed.password is None
+                and not (parsed.path or parsed.params or parsed.query or parsed.fragment))
+    except (AttributeError, ValueError):
+        return False
+
+
 def _ollama(endpoint, payload, timeout=180):
     cfg = current_config()
     url = (cfg.ollama_url if cfg else settings.OLLAMA_URL).rstrip('/')
-    parsed = urlparse(url)
-    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', '::1') or parsed.port != 11434:
+    if not is_local_ollama(url):
         raise AIProviderError('Ollama może działać tylko lokalnie na http://127.0.0.1:11434.')
     try:
         result = requests.post(url + endpoint, json=payload, timeout=timeout, allow_redirects=False)
+        if result.status_code == 404:
+            raise AIProviderError("Ollama nie znalazła modelu. Sprawdź listę modeli w Dokumentach.")
+        if result.status_code in range(300, 400):
+            raise AIProviderError("Nie można użyć przekierowania lokalnej Ollamy.")
         result.raise_for_status()
         return result.json()
     except (requests.RequestException, ValueError) as exc:

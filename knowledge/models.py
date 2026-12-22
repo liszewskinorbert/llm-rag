@@ -18,6 +18,12 @@ class Document(models.Model):
     source_folder = models.ForeignKey('FolderSource', null=True, blank=True, on_delete=models.SET_NULL, related_name='documents')
     source_relative_path = models.CharField(max_length=1024, blank=True)
     source_sha256 = models.CharField(max_length=64, blank=True)
+    content_hash = models.CharField(max_length=64, blank=True, editable=False)
+    published_hash = models.CharField(max_length=64, blank=True, editable=False)
+    index_mode = models.CharField(
+        max_length=12, default="hybrid", choices=(("hybrid", "Tekst i AI"), ("text", "Tylko tekst")),
+        editable=False,
+    )
     normalized_text = models.TextField(blank=True)
     parser_version = models.PositiveIntegerField(default=0)
     indexed_at = models.DateTimeField(null=True, blank=True)
@@ -27,6 +33,20 @@ class Document(models.Model):
     class Meta:
         verbose_name = 'Dokument'
         verbose_name_plural = 'Dokumenty'
+        indexes = [
+            models.Index(fields=["department", "status", "-uploaded_at"], name="doc_dept_status_date"),
+            models.Index(fields=["department", "source_sha256"], name="doc_dept_source_hash"),
+            models.Index(fields=["department", "published_hash"], name="doc_dept_published_hash"),
+            models.Index(fields=["source_folder", "source_relative_path"], name="doc_folder_file"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["department", "content_hash"],
+                condition=models.Q(source_folder__isnull=True, status__in=["review", "pending", "processing", "ready", "failed"])
+                & ~models.Q(content_hash=""),
+                name="unique_active_department_upload",
+            ),
+        ]
 
 class Chunk(models.Model):
     document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name='chunks')
@@ -55,7 +75,9 @@ class FolderSource(models.Model):
     class Meta:
         verbose_name = 'Źródło synchronizacji'
         verbose_name_plural = 'Źródła synchronizacji'
-        constraints = [models.UniqueConstraint(fields=['owner', 'relative_path'], name='unique_owner_folder')]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "department", "relative_path"], name="unique_owner_dept_folder")
+        ]
 
     def __str__(self):
         return self.relative_path
@@ -75,6 +97,8 @@ class AnswerCache(models.Model):
 
 
 class QueryLog(models.Model):
+    # Keep evaluations when a document is removed. visible_logs rechecks this ID at read time.
+    target_document_id = models.PositiveBigIntegerField(null=True, editable=False)
     acl_scope = models.CharField(max_length=64, blank=True, default='', db_index=True)
     request_key = models.CharField(max_length=64, null=True, blank=True, db_index=True)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='rag_queries')
@@ -93,6 +117,7 @@ class QueryLog(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        indexes = [models.Index(fields=["owner", "acl_scope", "-created_at", "-id"], name="log_owner_scope_date")]
         verbose_name = 'Zapytanie i odpowiedź'
         verbose_name_plural = 'Historia zapytań i odpowiedzi'
         ordering = ['-created_at']
@@ -315,6 +340,7 @@ class IndexingJob(models.Model):
     ])
     limit = models.PositiveSmallIntegerField(default=10)
     retry_failed = models.BooleanField(default=False)
+    document_ids = models.JSONField(default=list, blank=True, editable=False)
     total = models.PositiveIntegerField(default=0)
     succeeded = models.PositiveIntegerField(default=0)
     failed_count = models.PositiveIntegerField(default=0)

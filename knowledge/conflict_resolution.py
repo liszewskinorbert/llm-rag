@@ -2,7 +2,7 @@
 from copy import deepcopy
 import hashlib
 import json
-from django.core.exceptions import ValidationError, PermissionDenied
+from django.core.exceptions import ValidationError
 from .models import Document
 from .department_acl import department_filter, is_admin
 
@@ -25,7 +25,10 @@ def scope(doc, user):
     return Document.objects.filter(department_filter(user),department_id=doc.department_id,status='ready').exclude(pk=doc.pk)
 
 def snapshots(doc,user):
-    return {str(d.pk):fingerprint(d) for d in scope(doc,user)}
+    documents = scope(doc, user).only(
+        "pk", "department_id", "owner_id", "index_revision", "source_sha256", "file", "normalized_text"
+    )
+    return {str(d.pk): fingerprint(d) for d in documents.iterator(chunk_size=50)}
 
 def target(doc,user,pk,lock=False):
     qs=scope(doc,user)
@@ -79,10 +82,15 @@ def reasons(report):
 
 def assert_fresh(doc,report,lock=False):
     """Recheck decisions against current DB; called also inside index transaction."""
-    for key,decision in active_decisions(report).items():
-        qs=Document.objects.filter(pk=int(key),department_id=doc.department_id).exclude(pk=doc.pk)
-        if lock: qs=qs.select_for_update()
-        other=qs.first()
+    decisions = active_decisions(report)
+    if not decisions:
+        return
+    qs = Document.objects.filter(department_id=doc.department_id).exclude(pk=doc.pk)
+    if lock:
+        qs = qs.select_for_update()
+    documents = qs.in_bulk([int(key) for key in decisions])
+    for key, decision in decisions.items():
+        other = documents.get(int(key))
         if not other or fingerprint(other)!=decision['candidate_version'] or not (other.status=='ready' or (decision['action']=='merge' and other.status=='superseded' and other.error=='Scalono z dokumentem #'+str(doc.pk))):
             raise ValidationError('Zmieniono dokument powiązany. Wymagana ponowna analiza i decyzja.')
         if decision['action']=='merge' and (other.source_folder_id or doc.source_folder_id):
@@ -97,11 +105,19 @@ def retire_merged(doc,report):
 
 def rows(doc,user,review):
     if not review: return []
-    report=review.report; current=snapshots(doc,user); active=active_decisions(report)
-    result=[]
-    for c in report.get('comparisons',[]):
-        key=str(c['id']); kind=c['classification']; other=scope(doc,user).filter(pk=c['id']).first()
-        fresh=bool(other and current.get(key)==report.get('candidate_versions',{}).get(key) and report.get('draft_hash')==sha(review.draft))
+    report = review.report
+    comparisons = report.get("comparisons", [])
+    if not comparisons:
+        return []
+    active = active_decisions(report)
+    compared = scope(doc, user).in_bulk([c["id"] for c in comparisons])
+    versions = report.get("candidate_versions", {})
+    draft_unchanged = report.get("draft_hash") == sha(review.draft)
+    result = []
+    for c in comparisons:
+        key, kind = str(c["id"]), c["classification"]
+        other = compared.get(c["id"])
+        fresh = bool(other and draft_unchanged and fingerprint(other) == versions.get(key))
         result.append({**c,'label':LABELS.get(kind,kind),'decision':active.get(key) if fresh else None,
                        'fresh':fresh,'can_keep':fresh and kind in KEEP and c['id'] not in report.get('exact_ids',[]),
                        'can_merge':fresh and kind in MERGE and merge_allowed(doc,user,other) and not any(d['action']=='merge' for d in active.values()),

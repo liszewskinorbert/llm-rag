@@ -26,6 +26,11 @@ urlpatterns += [
 from . import workbench_documents
 urlpatterns += [
     path('documents/', workbench_documents.documents, name='documents'),
+    path('documents/check/', workbench_documents.documents_check, name='documents_check'),
+    path('documents/models/', workbench_documents.models_status, name='models_status'),
+    path('documents/<int:pk>/edit/', workbench_documents.document_edit, name='document_edit'),
+    path('documents/<int:pk>/text/', workbench_documents.document_text, name='document_text'),
+    path('documents/<int:pk>/upgrade/', workbench_documents.documents_upgrade, name='documents_upgrade'),
     path('documents/upload/', workbench_documents.documents_upload, name='documents_upload'),
     path('documents/start/', workbench_documents.documents_start, name='documents_start'),
     path('documents/status/', workbench_documents.documents_status, name='documents_status'),

@@ -1,0 +1,21 @@
+{% if open_issues %}<form method="post" class="resolution-form">{% csrf_token %}
+
+<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+<p>AI wyszuka odpowiedzi na wszystkie otwarte pytania w zapisanej treści. Drugie zapytanie sprawdzi cytaty i ewentualne sprzeczności. Nie zostaną wygenerowane nowe pytania ani embeddingi.</p>
+
+<label><input type="checkbox" name="consent" value="yes" required> Zezwalam na analizę zapisanej treści i pytań w OpenAI.</label>
+
+<label><input type="checkbox" name="confirmed" value="yes" required> Zezwalam na automatyczne zamknięcie pytań potwierdzonych w obu ocenach AI.</label>
+
+<button name="action" value="auto_resolve_questions">Automatycznie rozstrzygnij wszystkie otwarte pytania</button></form>
+{% endif %}
+{% for issue in review_state.issues %}
+<details {% if issue.status == 'open' %}open{% endif %}><summary>{{ issue.id }} — {{ issue.label }} — {% if issue.status == 'resolved' %}Rozwiązane{% else %}Otwarte{% endif %}</summary>
+<p>{{ issue.question }}</p>{% for a in issue.answers %}<p><strong>Odpowiedź autora:</strong> {{ a.text }}</p>{% endfor %}{% if issue.evidence %}<p><strong>Dowód w tekście:</strong> {{ issue.evidence }}</p>{% endif %}{% if issue.resolution %}<p>{{ issue.resolution }}</p>{% endif %}{% if issue.automatic_review %}<p><strong>Weryfikacja automatyczna:</strong> {% if issue.automatic_review.verified %}Dwie zgodne oceny i dosłowny cytat — zamknięto automatycznie.{% else %}Pozostawiono otwarte — brak pełnego potwierdzenia.{% endif %}</p>{% endif %}{% if issue.status == 'open' and request.user.is_superuser %}<form method="post" class="resolution-form">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+<input type="hidden" name="issue_id" value="{{ issue.id }}">
+<label>Dosłowny fragment zapisanej treści, który rozwiązuje pytanie<textarea name="evidence" rows="3" required maxlength="3000"></textarea></label>
+<label>Uzasadnienie<textarea name="explanation" rows="2" required maxlength="2000"></textarea></label>
+<label><input type="checkbox" name="confirmed" value="yes" required> Potwierdzam, że zapisany dokument rozwiązuje tę kwestię i nie pozostawia rzeczywistej sprzeczności.</label>
+<button name="action" value="resolve_question">Rozstrzygnij pytanie jako administrator</button></form>
+{% endif %}</details>{% empty %}<p>Brak pytań w rejestrze.</p>{% endfor %}

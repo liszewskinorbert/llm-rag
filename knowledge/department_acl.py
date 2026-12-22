@@ -85,6 +85,8 @@ def visible_logs(user, logs):
     ids = set(Document.objects.filter(department_filter(user)).values_list("pk", flat=True))
     for entry in logs.filter(acl_scope=token).iterator():
         referenced = source_ids(entry.sources)
+        if entry.target_document_id is not None and entry.target_document_id not in ids:
+            continue
         if referenced is not None and referenced <= ids:
             yield entry
 

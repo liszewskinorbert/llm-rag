@@ -5,16 +5,32 @@
   const form = box.querySelector('#ask-form');
   const submit = box.querySelector('#ask-submit');
   if (form && submit) {
-    form.addEventListener('submit', () => {
-      submit.disabled = true;
-      submit.textContent = 'Opracowywanie odpowiedzi…';
-    });
-    window.addEventListener('pageshow', (event) => {
-      if (event.persisted) {
-        submit.disabled = false;
-        submit.textContent = 'Znajdź i opracuj odpowiedź';
+    const mode = () => form.querySelector('[name="mode"]:checked')?.value || form.querySelector('[name="mode"]')?.value;
+    const update = () => {
+      const search = mode() === 'text';
+      const target = new URL(location.href);
+      target.hash = search ? 'results' : 'rag-answer-text';
+      form.action = target;
+      submit.textContent = search ? 'Szukaj w tekście' : 'Znajdź odpowiedź';
+      const options = form.querySelector('#ai-options');
+      if (options) {
+        options.hidden = search;
+        options.querySelectorAll('input').forEach(input => {input.disabled = search;});
+      }
+    };
+    form.addEventListener('change', update);
+    form.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !submit.disabled) {
+        e.preventDefault(); form.requestSubmit();
       }
     });
+    form.addEventListener('submit', event => {
+      if (submit.disabled) { event.preventDefault(); return; }
+      submit.disabled = true;
+      submit.textContent = mode() === 'text' ? 'Wyszukuję…' : 'Opracowuję odpowiedź…';
+    });
+    window.addEventListener('pageshow', () => { submit.disabled = false; update(); });
+    update();
   }
   const answer = box.querySelector('#rag-answer-text');
   if (!answer) return;

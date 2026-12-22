@@ -1,3 +1,4 @@
+from knowledge import __version__
 from knowledge.retrieval419 import MODE, eligible, execute_search, lines
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
@@ -6,7 +7,7 @@ from knowledge.benchmark import (BenchmarkRun, canonical_hash, snapshot, generat
 
 
 class Command(BaseCommand):
-    help = 'Testy RAG 4.19.5.4. Domyślnie lokalnie, poza historią pytań.'
+    help = f'Testy RAG {__version__}. Domyślnie lokalnie, poza historią pytań.'
 
     def add_arguments(self, parser):
         parser.add_argument('--user', required=True)
@@ -27,7 +28,7 @@ class Command(BaseCommand):
         parser.add_argument('--robustness',action='store_true',help='Wygeneruj warianty językowe maksymalnie 20 pytań. Limit dotyczy oryginałów.')
         parser.add_argument('--morfeusz',choices=('on','off'),help='Włącz lub wyłącz lematyzację BM25 dla tej serii.')
         parser.add_argument('--ranx', action='store_true', help='Zweryfikuj ranking w opcjonalnej bibliotece ranx.')
-        parser.add_argument('--label',default='4.19.5.4')
+        parser.add_argument('--label',default=__version__)
         parser.add_argument('--preview',action='store_true')
         parser.add_argument('--retrieval-only', action='store_true',
                             help='Tylko lokalne embeddingi i ranking, bez generowania odpowiedzi.')
@@ -149,7 +150,7 @@ class Command(BaseCommand):
             return
         if opt['fail_on_regression'] and not base:
             raise CommandError('Wskaż serię odniesienia przez --repeat ID.')
-        config.update(version='4.19.5.4',mode=MODE if retrieval else 'OpenAI' if opt['openai'] else 'Ollama')
+        config.update(version=__version__,mode=MODE if retrieval else 'OpenAI' if opt['openai'] else 'Ollama')
         run = BenchmarkRun.objects.create(owner=user,label=opt['label'][:80],cases=cases,
             suite=canonical_hash([MODE, cases] if retrieval else cases),corpus=corpus,config=config)
         base = base or previous(run)

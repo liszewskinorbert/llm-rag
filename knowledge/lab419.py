@@ -1,3 +1,4 @@
+from . import __version__
 from . import robustness
 from . import deep4195 as deep
 from .audit41941 import metrics, summary_line
@@ -21,7 +22,7 @@ def lab(request):
     from .labjobs import control, ACTIVE
     if request.POST.get('action') or request.GET.get('progress')=='1':
         return control(request,runs,run)
-    context = {'web419': bool(run and run.state in ACTIVE), 'history419': runs.defer('rows','cases')[:100]}
+    context = {'app_version': __version__, 'web419': bool(run and run.state in ACTIVE), 'history419': runs.defer('rows','cases')[:100]}
     if not run:
         return context
     base = runs.filter(pk=run.baseline,state='done').first()

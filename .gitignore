@@ -25,3 +25,5 @@ departments/
 .vscode/
 venv/
 *.zip
+.staticfiles/
+.ruff_cache/

@@ -73,11 +73,13 @@ class DepartmentIsolationTests(TestCase):
             response=self.client.get(reverse(route,args=[visible.pk]))
             self.assertEqual(response.status_code,200)
             self.assertIn("no-store",response["Cache-Control"])
-            response.close()
+            # Django's test client closes a streamed response when it is consumed.
+            body = b"".join(response.streaming_content) if response.streaming else response.content
+            self.assertIn(b"it.txt", body)
         self.client.force_login(self.manager)
         response=self.client.get(reverse("download_document",args=[restricted.pk]))
         self.assertEqual(response.status_code,200)
-        response.close()
+        self.assertEqual(b"".join(response.streaming_content), b"kadry.txt")
 
     def test_upload_assigns_group_and_rejects_foreign_post(self):
         self.client.force_login(self.it_a)

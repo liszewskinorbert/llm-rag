@@ -1,43 +1,83 @@
-# LLM-RAG 4.19.5.4
+# LLM-RAG 4.20.0
 
-Polskojęzyczna baza wiedzy w Django 5.2. Użytkownik zadaje pytanie, a aplikacja wyszukuje fragmenty dostępnych mu dokumentów i pokazuje je obok odpowiedzi. Lokalny wariant korzysta z Ollama i SQLite. Opcjonalna integracja z OpenAI może przekazywać pytania i kontekst poza komputer.
+Polskojęzyczna baza wiedzy w Django 5.2. **Do dodania pierwszego dokumentu i znalezienia informacji wystarczy Python 3.11.** Możesz też uruchomić gotową konfigurację Dockera. Modele AI są opcjonalne w instalacji lokalnej.
 
-## Funkcje
+[Instrukcja importu i konfiguracji](docs/4.20.md) · [Uruchomienie w Dockerze](#docker) · [Weryfikacja jakości](#jak-ocenić-samo-wyszukiwanie)
 
-- Import TXT, Markdown, DOCX i PDF z warstwą tekstową, synchronizacja folderów i kolejka indeksowania.
-- Wyszukiwanie hybrydowe, pamięć podręczna embeddingów i odpowiedzi, ranking fragmentów oraz cytowanie źródeł.
-- Uprawnienia działowe, weryfikacja dokumentów i obsługa konfliktów w bazie wiedzy.
-- Laboratorium RAG z seriami pytań, eksportem CSV i PDF oraz klasyfikacją błędów. Kody diagnostyczne wskazują możliwą przyczynę błędu. Wyniki warto sprawdzić w źródłach.
+## Pierwszy dokument
 
-## Uruchomienie lokalne na Windows
+1. Wybierz **Dokumenty**. Przeciągnij PDF, DOCX, TXT, MD, CSV lub XLSX albo wybierz **Wklej tekst**. Wpisz tytuł „Dyżury IT” oraz treść „Przegląd serwera odbywa się w środę o 17.00.”.
+2. Wybierz dział i kliknij **Przejdź do podglądu**. Sprawdź treść, ewentualnie użyj **Popraw tekst**. Wybierz **Wyszukiwanie tekstowe**, potwierdź udostępnienie i kliknij **Zatwierdź i indeksuj**.
+3. Po zmianie stanu na **Gotowy** kliknij **Szukaj**, wpisz `przeglad serwera` i naciśnij Ctrl + Enter. Kliknięcie wyniku otwiera źródło w miejscu dopasowania.
 
-Zainstaluj Python 3.11 i [Ollama](https://ollama.com/download). Uruchom Ollama i otwórz PowerShell w katalogu z plikiem manage.py. Poniższe polecenia tworzą nową instalację.
+Jeśli dział wymaga analizy OpenAI, aplikacja wyświetli osobny etap weryfikacji. Przed przekazaniem treści do usługi trzeba wyrazić zgodę. Administrator może też ustawić indeksowanie według zewnętrznego harmonogramu.
 
-```powershell
+## Uruchomienie lokalne
+
+Otwórz terminal w katalogu z plikiem `manage.py`. Utwórz i aktywuj środowisko Pythona 3.11.
+
+**Windows PowerShell**
+
+~~~powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+~~~
+
+**Linux i macOS**
+
+~~~bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+~~~
+
+Dalsze kroki są wspólne. Jeśli PowerShell nie pozwala aktywować środowiska, w każdym poleceniu użyj `.\.venv\Scripts\python.exe` w miejsce `python`.
+
+~~~console
+python -m pip install -r requirements.txt
+python manage.py migrate
+python manage.py collectstatic --noinput
+python manage.py check
+python manage.py createsuperuser
+python manage.py runserver 127.0.0.1:8000
+~~~
+
+Otwórz [aplikację](http://127.0.0.1:8000/) i zaloguj się. Superadministrator ma dostęp do wszystkich działów. Zwykłym użytkownikom przypisz grupy w [administracji](http://127.0.0.1:8000/admin/). W instalacji bez jawnego `DJANGO_SECRET_KEY` aplikacja utworzy trwały, losowy klucz w `secret/django.key`. Do zmiany ustawień skopiuj `.env.example` do `.env` i zrestartuj serwer.
+
+**Aktualizacja z 4.19** wymaga kopii zapasowej, zachowania ustawień i wykonania migracji. [Opis aktualizacji](docs/4.20.md#aktualizacja-i-kopia-zapasowa) uwzględnia wcześniejsze klucze i kolejkę. Historyczne instalatory poprawek są zbędne.
+
+## Docker
+
+Zainstaluj Docker z Compose v2. W terminalu otwartym w katalogu projektu uruchom poniższe polecenia. Przy pierwszym starcie aplikacja tworzy bazę w trwałym wolumenie. Polecenie tworzące administratora wykonaj tylko raz.
+
+~~~console
+docker compose up --build -d --wait
+docker compose exec app python manage.py createsuperuser
+~~~
+
+Aplikacja jest dostępna na [127.0.0.1:8000](http://127.0.0.1:8000/). Polecenie `docker compose down` zatrzymuje usługę i zachowuje dane. Wariant podstawowy używa SQLite i wyszukiwania tekstowego. Opcjonalny [PostgreSQL i OCR](docs/4.20.md#docker-z-postgresql-i-ocr) można włączyć dla nowej instalacji. Kontener ma własny adres lokalny. Instalacja Ollamy na hoście nie udostępnia automatycznie modeli wewnątrz kontenera.
+
+## Pytania do AI
+
+Do pracy z generowaniem odpowiedzi zainstaluj [Ollamę](https://ollama.com/download) w tym samym systemie, w którym działa Django. Przy ustawieniach domyślnych pobierz oba modele.
+
+~~~console
 ollama pull qwen2.5:1.5b
 ollama pull qwen3-embedding:0.6b
-py -3.11 -m venv .venv
-$python = ".\.venv\Scripts\python.exe"
-& $python -m pip install -r requirements.txt
-& $python -m pip install reportlab
-& $python -c "from pathlib import Path; import secrets; open('.env','x',encoding='utf-8').write(Path('.env.example').read_text().replace('DJANGO_SECRET_KEY=', 'DJANGO_SECRET_KEY='+secrets.token_urlsafe(48)))"
-& $python manage.py check
-& $python manage.py migrate
-& $python manage.py createsuperuser
-& $python manage.py runserver 127.0.0.1:8000
-```
+ollama list
+~~~
 
-Otwórz [aplikację](http://127.0.0.1:8000/) i zaloguj się. ReportLab służy do eksportu PDF. Polecenie tworzące konfigurację zatrzyma się, jeśli plik .env już istnieje. Przy aktualizacji zachowaj własny klucz, wykonaj kopię danych przy zatrzymanych procesach i zastosuj migracje. Kod zawiera już zmiany instalatora upgrade_4_19_2.py.
+W zakładce **Dokumenty** rozwiń **Stan lokalnych modeli AI**. Przy gotowym pliku tekstowym otwórz menu **•••** i wybierz **Dodaj indeks AI**. Po zakończeniu kliknij **Zapytaj** i porównaj odpowiedź z cytowanym fragmentem. Jeśli tworzenie indeksu AI się nie uda, wcześniej opublikowany indeks tekstowy pozostanie dostępny.
 
-## Pierwszy test
+## Sprawdzenie instalacji
 
-Dodaj plik TXT z jednym zdaniem „Przegląd serwera odbywa się w środę o 17.00”. Po indeksowaniu zapytaj „Kiedy odbywa się przegląd serwera?” i porównaj odpowiedź z cytowanym fragmentem. Jeśli dokument oczekuje w kolejce, drugie okno PowerShell pozwala uruchomić jej obsługę.
+~~~console
+python manage.py check
+python manage.py test knowledge rag_accounts site_controls --noinput
+python benchmark_text.py
+python manage.py rag419 --help
+~~~
 
-```powershell
-.\.venv\Scripts\python.exe manage.py process_rag_queue --limit 10
-.\.venv\Scripts\python.exe manage.py test knowledge rag_accounts site_controls
-.\.venv\Scripts\python.exe manage.py rag419 --help
-```
+`benchmark_text.py` sam tworzy tymczasową bazę z 2000 sztucznych fragmentów. Podaje czas pierwszego wyszukiwania i medianę kolejnych pięciu zapytań. Działa bez połączenia z modelem. Wyniki zależą od sprzętu i słownika językowego.
 
 ## Jak ocenić samo wyszukiwanie
 

@@ -18,7 +18,7 @@ from django.conf import settings
 from django.db import transaction
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
-from .ingestion import prepare_document, PARSER_VERSION
+from .ingestion import prepare_document, PARSER_VERSION, SUPPORTED
 from .models import Chunk, Document, AnswerCache, QueryLog
 from .department_acl import department_filter, scope_token, sources_allowed, allow_model_data, data_model_scope
 from .ai_providers import embeddings, answer, llm_identifier, embedding_identifier, llm_provider, configuration_signature, ai_scope, local_test_scope
@@ -31,7 +31,7 @@ from .rag_timing import RAGTiming
 from .answer_quality import evaluate_answer, QUALITY_VERSION
 from .usage_monitor import capture_calls, summarize_calls, persist_calls, usage_totals
 
-ALLOWED = {'.txt', '.md', '.pdf', '.docx'}
+ALLOWED = SUPPORTED
 
 
 def read_sections(path):
@@ -39,6 +39,8 @@ def read_sections(path):
     extension = Path(path).suffix.lower()
     if extension not in ALLOWED:
         raise ValueError('Niedozwolony format dokumentu.')
+    if extension in {'.csv', '.xlsx'}:
+        return [(prepare_document(path)[0], None)]
     if extension in {'.txt', '.md'}:
         with open(path, encoding='utf-8-sig') as stream:
             return [(stream.read(), None)]
@@ -98,47 +100,63 @@ def lexical_score(query, text):
     return matched / sum(q.values())
 
 
-def index_document(document):
+def index_document(document, *, upgrade=False):
+    """Replace an index atomically. An AI upgrade keeps the text index online."""
     with data_model_scope(document.owner), local_test_scope():
-        return _index_document_scoped(document)
+        return _index_document_scoped(document, upgrade=upgrade)
 
 
-def _index_document_scoped(document):
-    """Indeksacja w procesie roboczym; zachowuje poprzednie chunki do czasu sukcesu."""
-    from .knowledge_review import check_index
+def _index_document_scoped(document, *, upgrade=False):
+    from .document_import import is_local
+    from .ingestion import reviewed_parts
+    from .knowledge_review import canonical, check_index, digest
+
+    if upgrade and document.status != 'ready':
+        raise ValueError('Indeks tekstowy nie jest gotowy.')
     try:
         review = check_index(document)
     except Exception as exc:
-        document.status = "review"
-        document.error = str(exc)[:2000]
-        document.save(update_fields=["status", "error"])
+        if not upgrade:
+            document.status = "review"
+            document.error = str(exc)[:2000]
+            document.save(update_fields=["status", "error"])
         raise
-    document.status = 'processing'
-    document.error = ''
-    document.save(update_fields=['status', 'error'])
+    if not upgrade:
+        document.status = 'processing'
+        document.error = ''
+        document.save(update_fields=['status', 'error'])
     try:
-        from .ai_providers import embedding_provider
-        if embedding_provider() != 'ollama':
-            raise PermissionDenied('Indeksowanie wymaga lokalnych embeddingów.')
-        allow_model_data(embedding_provider())
-        markdown, parts = prepare_document(
-            document.file.path,
-            size=settings.RAG_CHUNK_SIZE,
-            overlap=settings.RAG_CHUNK_OVERLAP,
-        )
-        if review is not None:
-            from .ingestion import _sections_from_markdown, chunk_section
-            markdown = review.draft
-            parts = [(part, section.page, section.title) for section in _sections_from_markdown(markdown) for part in chunk_section(section, settings.RAG_CHUNK_SIZE, settings.RAG_CHUNK_OVERLAP)]
-            if not parts:
-                raise ValueError("Zatwierdzona treść jest pusta.")
-        from .embedding_cache import document_embeddings
-        vectors = document_embeddings(document, [text for text, _, _ in parts], embeddings)
-        if len(vectors) != len(parts):
-            raise ValueError('Niepoprawna liczba embeddingów.')
+        markdown = review.draft
+        layout = review.report.get('layout') if is_local(review) else None
+        if not layout and document.filename.lower().endswith('.pdf') and markdown == review.original:
+            layout = []
+            parsed, _ = prepare_document(document.file.path, layout=layout)
+            if parsed != markdown:
+                layout = None
+        parts = reviewed_parts(markdown, layout, settings.RAG_CHUNK_SIZE, settings.RAG_CHUNK_OVERLAP)
+        if not parts:
+            raise ValueError("Zatwierdzona treść jest pusta.")
+        mode = 'hybrid' if upgrade else document.index_mode
+        if mode == 'text':
+            model = ''
+            vectors = [[] for _ in parts]
+        else:
+            from .ai_providers import embedding_provider
+            from .embedding_cache import document_embeddings
+            if embedding_provider() != 'ollama':
+                raise PermissionDenied('Indeksowanie wymaga lokalnych embeddingów.')
+            allow_model_data(embedding_provider())
+            model = embedding_identifier()
+            vectors = document_embeddings(document, [text for text, _, _ in parts], embeddings)
+            if len(vectors) != len(parts) or model != embedding_identifier():
+                raise ValueError('Model lub liczba embeddingów zmieniły się podczas indeksowania.')
         with transaction.atomic():
             from .conflict_resolution import retire_merged, assert_fresh
             current = Document.objects.select_for_update().get(pk=document.pk)
+            if (current.status != document.status or current.index_revision != document.index_revision
+                    or current.department_id != document.department_id or current.owner_id != document.owner_id
+                    or current.index_mode != document.index_mode):
+                raise ValueError('Dokument zmienił się podczas pracy.')
             latest = check_index(current)
             if latest.pk != review.pk or latest.updated_at != review.updated_at:
                 raise ValueError('Akceptacja zmieniła się podczas indeksowania.')
@@ -150,25 +168,34 @@ def _index_document_scoped(document):
                 for i, ((part, page, title), vector) in enumerate(zip(parts, vectors))
             ])
             document.index_revision += 1
-            document.status = 'ready'
+            document.status, document.error = 'ready', ''
             document.chunk_count = len(parts)
-            document.embedding_model = embedding_identifier()
+            document.index_mode = mode
+            document.embedding_model = model
             document.normalized_text = markdown
+            document.published_hash = digest(canonical(markdown))
             document.parser_version = PARSER_VERSION
             document.indexed_at = timezone.now()
-            document.save(update_fields=['status', 'chunk_count', 'embedding_model',
-                                         'index_revision', 'normalized_text', 'parser_version', 'indexed_at'])
-            retire_merged(current,latest.report)
+            document.save(update_fields=['status', 'error', 'chunk_count', 'embedding_model',
+                                         'index_mode', 'index_revision', 'normalized_text', 'published_hash',
+                                         'parser_version', 'indexed_at'])
+            retire_merged(current, latest.report)
+            if is_local(latest) and latest.report.get("replaces"):
+                from .document_versions import retire_previous_upload
+                retire_previous_upload(current, latest)
     except Exception as exc:
-        document.status = 'failed'
-        document.error = str(exc)[:2000]
-        document.save(update_fields=['status', 'error'])
+        if not upgrade:
+            Document.objects.filter(pk=document.pk, status='processing').update(
+                status='failed', error=str(exc)[:2000])
+            document.refresh_from_db()
         raise
 
 
-def _knowledge_signature(user):
+def _knowledge_signature(user, document_id=None):
     """Podpis treści dostępnych temu użytkownikowi, bez czytania wszystkich wektorów."""
     docs = Document.objects.filter(department_filter(user), status='ready', embedding_model=embedding_identifier())
+    if document_id is not None:
+        docs = docs.filter(pk=document_id)
     parts = list(docs.order_by('pk').values_list('pk', 'index_revision'))
     return parts
 
@@ -177,7 +204,7 @@ def grounded_enabled():
     return getattr(settings, 'RAG_GROUNDED', os.getenv('RAG_GROUNDED', '1') == '1')
 
 
-def _cache_key(user, question):
+def _cache_key(user, question, *, document_id=None):
     payload = {
         'department_acl': scope_token(user),
         'question': ' '.join(question.split()).casefold(),
@@ -186,7 +213,8 @@ def _cache_key(user, question):
         'embedding': embedding_identifier(),
         'top_k': settings.RAG_TOP_K,
         'min_sim': settings.RAG_MIN_SIMILARITY,
-        'knowledge': _knowledge_signature(user),
+        'knowledge': _knowledge_signature(user, document_id),
+        'document_id': document_id,
         'prompt_version': ADVANCED_VERSION + '-41933',
         'routing_version': routing.VERSION,
         'advanced_enabled': getattr(settings, 'RAG_ADVANCED_ENABLED', True),
@@ -205,10 +233,11 @@ def _cache_key(user, question):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
-def _save_query(user, question, result, sources, diagnostics, request_key=None):
+def _save_query(user, question, result, sources, diagnostics, request_key=None, *, document_id=None):
     """Zachowaj oceny poprzednich wersji. Historia nie wybiera odpowiedzi."""
     data = dict(
-        acl_scope=diagnostics.get('_acl_scope', scope_token(user)),
+        acl_scope=diagnostics.get('_acl_scope') or scope_token(user),
+        target_document_id=document_id,
         question=question, answer=result, sources=sources,
         model_name=diagnostics['model'],
         searched_chunks=diagnostics['chunk_count'],
@@ -225,7 +254,7 @@ def _save_query(user, question, result, sources, diagnostics, request_key=None):
         current, created = QueryLog.objects.select_for_update().get_or_create(
             owner=user, request_key=request_key, defaults=data)
         if created or (current.answer == result and current.sources == sources
-                       and current.acl_scope == data['acl_scope']):
+                       and current.acl_scope == data['acl_scope'] and current.target_document_id == document_id):
             return current, created
         # Zwolnij klucz, pozostawiając treść i ocenę przy starej wersji.
         current.request_key = None
@@ -233,13 +262,14 @@ def _save_query(user, question, result, sources, diagnostics, request_key=None):
         return QueryLog.objects.create(owner=user, request_key=request_key, **data), True
 
 
-def ask_with_diagnostics(user, question, *, bypass_cache=False, detailed=False, cloud_consent=False, evaluation=False):
+def ask_with_diagnostics(user, question, *, bypass_cache=False, detailed=False, cloud_consent=False, evaluation=False, document_id=None):
     # Record configured provider BEFORE forcing local embeddings/retrieval. A separate
     # gateway may call OpenAI only after all selected chunks and the request are checked.
     configured = routing.configured_model(user)
     with ai_scope(user), local_test_scope():
         return _ask_with_diagnostics_scoped(user, question, bypass_cache=bypass_cache, detailed=detailed,
-                                            configured=configured, cloud_consent=cloud_consent is True, evaluation=evaluation)
+                                            configured=configured, cloud_consent=cloud_consent is True, evaluation=evaluation,
+                                            document_id=document_id)
 
 
 def citation_only(text):
@@ -255,7 +285,7 @@ def retrieve_only(user, question):
 
 
 def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed=False,
-                                 configured=None, cloud_consent=False, evaluation=False, retrieval_only=False):
+                                 configured=None, cloud_consent=False, evaluation=False, retrieval_only=False, document_id=None):
     """Answer with per-stage timings; keep the existing public return contract.
 
     Per-stage timings are returned to the view and logged, NOT saved as new
@@ -282,7 +312,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
     start = time.perf_counter()
     timing = RAGTiming()
 
-    key = _cache_key(user, question)
+    key = _cache_key(user, question, document_id=document_id)
     # Cloud requests must perform retrieval and authorization BEFORE reading any cache.
     cached = None if bypass_cache or cloud_consent else AnswerCache.objects.filter(owner=user, cache_key=key).first()
     cache_write = not bypass_cache and not cloud_consent
@@ -312,7 +342,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
             'note': 'Odpowiedź z cache. Analiza źródeł nie była ponownie wykonywana.',
         }
         entry, created = _save_query(user, question, cached.answer, cached.sources,
-                            diagnostics, request_key=key)
+                            diagnostics, request_key=key, document_id=document_id)
         diagnostics['query_id'] = entry.pk
         diagnostics['duplicate'] = not created
         timing.log()
@@ -320,11 +350,15 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
 
     # Force evaluation of the ORM queryset INSIDE the measured block.
     with timing.measure('db_fetch'):
-        docs = list(Chunk.objects.filter(
-            department_filter(user, "document__"),
-            document__status='ready',
-            document__embedding_model=embedding_identifier(),
-        ).select_related('document'))
+        chunks = Chunk.objects.filter(
+            department_filter(user, "document__"), document__status='ready',
+            document__embedding_model=embedding_identifier(), document__index_mode='hybrid',
+        )
+        if document_id is not None:
+            chunks = chunks.filter(document_id=document_id)
+        # Loading the full normalized source for every chunk is quadratic on long documents.
+        docs = list(chunks.select_related('document', 'document__department')
+                    .defer('document__normalized_text', 'document__error'))
 
     diagnostics = {
         'chunk_count': len(docs), 'selected_count': 0,
@@ -580,7 +614,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
     diagnostics['usage_totals'] = _safe_usage_totals(user.pk)
     _add_stage_diagnostics(diagnostics, timing)
 
-    # Keep existing cache + QueryLog persistence (no schema migration).
+    # A cached result and a fresh response keep the same document scope.
     if scope_token(user) != acl_at_start or not sources_allowed(user, sources):
         raise PermissionError('Uprawnienia do dokumentów uległy zmianie.')
     if detailed and not sources_allowed(user, trace.get('candidates', [])):
@@ -595,7 +629,7 @@ def _ask_with_diagnostics_scoped(user, question, *, bypass_cache=False, detailed
             defaults={'answer': result, 'sources': sources},
         )
     entry, created = _save_query(user, question, result, sources, diagnostics,
-                        request_key=key if cache_write else None)
+                        request_key=key if cache_write else None, document_id=document_id)
     diagnostics['query_id'] = entry.pk
     diagnostics['duplicate'] = not created
     timing.log()

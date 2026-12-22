@@ -1,0 +1,177 @@
+{% extends "knowledge/document_base.html" %}
+{% block title %}Sprawdź dokumenty{% endblock %}
+{% block heading %}
+<a class="back" href="{{ back_to_batch }}">{% include "knowledge/_document_icon.html" with icon="arrow" %}Wróć do listy</a>
+<div class="heading">
+  <div>
+    <div class="eyebrow">Dział · {{ group.name }}</div>
+    <h1>Sprawdź dokumenty</h1>
+    <p class="muted">Sprawdź odczytaną treść. Do wyszukiwania trafią tylko zatwierdzone dokumenty.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<form method="post" id="approval">
+  {% csrf_token %}
+  <section class="panel stack" aria-label="Dokumenty do sprawdzenia">
+    {% if selectable %}
+    <div class="section-head">
+      <h2>{% include "knowledge/_document_icon.html" with icon="file" %}Podgląd treści</h2>
+      <div class="row">
+        <span class="hint" id="selected-count" aria-live="polite">Wybrano: {{ selectable }}</span>
+        {% if selectable > 1 %}
+          <button type="button" class="compact" id="toggle-files" hidden>Odznacz wszystkie</button>
+          <button type="button" class="compact" id="toggle-previews" hidden>Rozwiń treść</button>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+    {% for row in rows %}
+    <div class="preview-row">
+      <div class="row spread">
+        {% if row.token %}
+        <label class="check">
+          <input type="checkbox" name="selected" value="{{ row.token }}" checked>
+          <strong>{{ row.doc.filename }}</strong>
+        </label>
+        {% else %}<strong>{{ row.doc.filename }}</strong>{% endif %}
+        <div class="row">
+          {% if row.token and not row.doc.source_folder_id %}
+            <a href="{% url 'document_edit' row.doc.pk %}?ids={{ ids|urlencode }}">Popraw tekst</a>
+          {% endif %}
+          <a href="{% url 'download_document' row.doc.pk %}" download>Pobierz oryginał</a>
+        </div>
+      </div>
+      {% if row.unavailable %}<p>Ten dokument nie czeka już na zatwierdzenie. <a href="{{ back_to_batch }}">Sprawdź stan</a></p>
+      {% elif row.cloud %}
+        <p class="hint">Ten dokument wymaga osobnej analizy. Przed wysłaniem treści do OpenAI aplikacja poprosi o zgodę.</p>
+        <a class="button" href="{% url 'review_document' row.doc.pk %}">Przejdź do analizy</a>
+      {% elif row.error %}<p class="bad">{{ row.error }}</p>
+      {% else %}
+        <p class="hint">Znaki: {{ row.text|length }} · Fragmenty: {{ row.meta.chunks }}</p>
+        {% for note in row.meta.notes %}<p class="warning">{{ note }}</p>{% endfor %}
+        {% if row.replacement_token %}
+        <div class="notice">
+          <p>W tym dziale masz już plik o tej nazwie. <a target="_blank" rel="noopener" href="{% url 'document_text' row.previous.pk %}">Porównaj z wersją z {{ row.previous.uploaded_at|date:'d.m.Y H:i' }} (nowa karta)</a></p>
+          {% if row.changes %}
+          <details class="changes">
+            <summary>Pokaż różnice w tekście</summary>
+            {% for status,number,line in row.changes %}
+              {% if status == "added" %}
+                <div><small>Nowy wiersz {{ number }}</small><ins>{{ line|default:"(pusty wiersz)" }}</ins></div>
+              {% else %}
+                <div><small>Usunięty wiersz {{ number }}</small><del>{{ line|default:"(pusty wiersz)" }}</del></div>
+              {% endif %}
+            {% endfor %}
+          </details>
+          {% endif %}
+          <label class="check" style="margin-top:10px">
+            <input type="checkbox" name="replace" value="{{ row.replacement_token }}">
+            <span>Zastąp poprzednią wersję po udanym indeksowaniu.</span>
+          </label>
+          <small>Poprzedni plik zachowamy w bibliotece. Bez zaznaczenia obie wersje pozostaną w wynikach wyszukiwania.</small>
+        </div>
+        {% elif row.same_name %}<p class="warning">W tym dziale jest już plik o tej nazwie. Dodajesz osobny dokument, obie wersje będą dostępne.</p>{% endif %}
+        <details class="file-preview" {% if forloop.first or selectable == 1 %}open{% endif %}>
+          <summary>Treść do wyszukiwania</summary>
+          <pre tabindex="0" class="preview">{{ row.text }}</pre>
+        </details>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  {% if selectable %}
+  <section class="panel stack" aria-label="Zatwierdzanie">
+    <fieldset class="choices">
+      <legend>Jak chcesz korzystać z dokumentów?</legend>
+      <label class="check choice">
+        <input type="radio" name="index_mode" value="text" {% if not prefer_ai %}checked{% endif %}>
+        <span><strong>Wyszukiwanie tekstowe</strong>
+        <small>Znajduj fragmenty po słowach i numerach. Działa bez modeli. AI możesz dodać później.</small></span>
+      </label>
+      <label class="check choice">
+        <input type="radio" name="index_mode" value="hybrid" {% if prefer_ai %}checked{% endif %}>
+        <span><strong>Wyszukiwanie i pytania do AI</strong>
+        <small>Do indeksowania potrzebny jest lokalny model {{ models.embed_name }}, a do odpowiedzi także {{ models.chat_name }}.</small></span>
+      </label>
+    </fieldset>
+    {% if not models.embed or not models.chat %}
+    <div class="notice warning">
+      {% if models.reason %}{{ models.reason }}
+      {% else %}W Ollamie brakuje modelu {% if not models.embed %}{{ models.embed_name }}{% if not models.chat %} oraz {% endif %}{% endif %}{% if not models.chat %}{{ models.chat_name }}{% endif %}.{% endif %}
+      Możesz użyć wyszukiwania tekstowego. <a href="">Sprawdź modele ponownie</a>
+    </div>
+    {% endif %}
+    <p class="hint">Sprawdziliśmy odczyt pliku i duplikaty w dziale. Sprawdź poprawność informacji oraz ewentualne sprzeczności z innymi instrukcjami. Ten etap odbywa się lokalnie.</p>
+    <label class="check">
+      <input type="checkbox" name="confirmed" value="yes" required>
+      <span>Potwierdzam treść wybranych dokumentów i ich udostępnienie w dziale <strong>{{ group.name }}</strong>.</span>
+    </label>
+    {% if indexing_mode == "scheduled" %}<p class="hint">Po zatwierdzeniu dokumenty zaczekają na uruchomienie harmonogramu.</p>{% endif %}
+    {% if selectable > batch_size %}<p class="hint">Jedno zadanie obejmuje do {{ batch_size }} dokumentów. Reszta pozostanie w kolejce.</p>{% endif %}
+    <div class="row">
+      {% if indexing_mode == "scheduled" %}
+        <button class="primary" name="action" value="queue">Zatwierdź i dodaj do kolejki</button>
+      {% else %}
+        <button class="primary" name="action" value="start">{% include "knowledge/_document_icon.html" with icon="check" %}Zatwierdź i indeksuj</button>
+        {% if indexing_mode == "manual" %}<button name="action" value="queue">Zatwierdź i indeksuj później</button>{% endif %}
+      {% endif %}
+      <a class="quiet" href="{{ back_to_batch }}">Zostaw do sprawdzenia</a>
+    </div>
+    <p role="status" id="approval-progress" hidden>Zapisuję wybrane dokumenty…</p>
+  </section>
+  {% endif %}
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const form = document.getElementById('approval');
+  const label = document.getElementById('selected-count');
+  if (!label) return;
+  const toggle = document.getElementById('toggle-files');
+  const expand = document.getElementById('toggle-previews');
+  const items = [...form.querySelectorAll('input[name=selected]')];
+  const previews = [...form.querySelectorAll('details.file-preview')];
+  if (toggle && expand) {
+    toggle.hidden = expand.hidden = false;
+    toggle.addEventListener('click', () => {
+      const all = items.every(item => item.checked);
+      items.forEach(item => { item.checked = !all; });
+      update();
+    });
+    const describe = () => {
+      expand.textContent = previews.every(p => p.open) ? 'Zwiń treść' : 'Rozwiń treść';
+    };
+    previews.forEach(item => item.addEventListener('toggle', describe));
+    expand.addEventListener('click', () => {
+      const all = previews.every(p => p.open);
+      previews.forEach(item => { item.open = !all; });
+      describe();
+    });
+  }
+  function update() {
+    const n = items.filter(item => item.checked).length;
+    if (toggle) toggle.textContent = n === items.length ? 'Odznacz wszystkie' : 'Zaznacz wszystkie';
+    label.textContent = 'Wybrano: ' + n;
+    form.querySelectorAll('input[name=replace]').forEach(box => {
+      box.disabled = !box.closest('.preview-row').querySelector('[name=selected]').checked;
+      if (box.disabled) box.checked = false;
+    });
+    form.querySelectorAll('button[name=action]').forEach(button => button.disabled = !n);
+  }
+  form.addEventListener('change', update);
+  form.addEventListener('submit', event => {
+    if (form.dataset.busy) return event.preventDefault();
+    form.dataset.busy = '1';
+    document.getElementById('approval-progress').hidden = false;
+  });
+  window.addEventListener('pageshow', () => {
+    delete form.dataset.busy;
+    document.getElementById('approval-progress').hidden = true;
+    update();
+  });
+  update();
+})();
+</script>
+{% endblock %}

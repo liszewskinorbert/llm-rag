@@ -1,0 +1,215 @@
+<script>
+(() => {
+  const form = document.getElementById('intake');
+  let dirty = false;
+  if (form) {
+    const input = form.elements.files;
+    const drop = document.getElementById('drop-zone');
+    const list = document.getElementById('selection');
+    const footer = document.getElementById('selection-footer');
+    const error = document.getElementById('file-error');
+    const button = document.getElementById('upload-submit');
+    const choice = document.getElementById('source-choice');
+    const {title, note} = form.elements;
+    const department = form.elements.department;
+    const hint = document.getElementById('policy-note');
+    function showPolicy() {
+      const policy = department.selectedOptions[0]?.dataset.policy;
+      hint.textContent = ({
+        local: 'Sprawdzenie lokalne. Do dodania wystarczy Twoje zatwierdzenie.',
+        cloud: 'Ten dział wymaga analizy OpenAI. Po podglądzie poprosimy Cię o osobną zgodę na wysyłkę.',
+        restricted: 'Dział nie ma aktywnej ścieżki zatwierdzania. Plik pozostanie szkicem do czasu zmiany konfiguracji.'
+      })[policy] || '';
+      hint.hidden = !hint.textContent;
+      hint.classList.toggle('warning', policy === 'restricted');
+    }
+    department.addEventListener('change', showPolicy);
+    showPolicy();
+
+    const allowed = input.accept.split(',');
+    const maxFile = Number(form.dataset.fileMb) * 1024 ** 2;
+    const maxTotal = Number(form.dataset.totalMb) * 1024 ** 2;
+    const maxCount = Number(form.dataset.maxFiles);
+    const canManage = typeof DataTransfer === 'function';
+    const fileSize = n => new Intl.NumberFormat('pl-PL', {maximumFractionDigits: 2}).format(n / 1024 ** 2) + ' MB';
+    const size = n => n < 1024 ** 2 ? Math.ceil(n / 1024) + ' KB' : fileSize(n);
+    let files = [];
+    let mode = form.dataset.source;
+
+    function showFiles() {
+      list.replaceChildren();
+      let bytes = 0, invalid = false;
+      files.forEach((f, index) => {
+        bytes += f.size;
+        const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+        const problem = !allowed.includes(ext) ? 'nieobsługiwany format' :
+          !f.size ? 'pusty plik' : f.size > maxFile ? 'za duży plik' : '';
+        const item = document.createElement('li');
+        const name = document.createElement('span');
+        name.textContent = f.name;
+        const detail = document.createElement('small');
+        detail.textContent = problem || size(f.size);
+        if (problem) { detail.classList.add('bad'); invalid = true; }
+        item.append(name, detail);
+        if (canManage) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.textContent = '×';
+          remove.className = 'quiet compact';
+          remove.setAttribute('aria-label', 'Usuń z wyboru ' + f.name);
+          remove.addEventListener('click', () => {
+            files.splice(index, 1);
+            syncFiles();
+            (list.querySelectorAll('button')[index] || list.querySelector('button:last-child') || input).focus();
+          });
+          item.append(remove);
+        }
+        list.append(item);
+      });
+      list.hidden = footer.hidden = !files.length;
+      document.getElementById('file-summary').textContent =
+        'Pliki: ' + files.length + ' z ' + maxCount + ' · ' + size(bytes) + ' z ' + size(maxTotal);
+      error.textContent = files.length > maxCount ? 'Wybierz maksymalnie ' + maxCount + ' plików.' :
+        bytes > maxTotal ? 'Łączna wielkość przekracza ' + size(maxTotal) + '.' :
+        invalid ? 'Usuń oznaczone pliki, aby przejść dalej.' : '';
+      error.hidden = !error.textContent;
+      button.disabled = mode === 'from-files' && !error.hidden;
+      dirty = !!(files.length || note.value || title.value || department.selectedIndex > 0);
+    }
+    function syncFiles() {
+      if (canManage) {
+        const transfer = new DataTransfer();
+        files.forEach(file => transfer.items.add(file));
+        input.files = transfer.files;
+      } else if (!files.length) input.value = '';
+      showFiles();
+    }
+    function addFiles(incoming) {
+      if (!canManage) files = [];
+      // Files from different folders can share name, size and timestamp.
+      // Only a server-side comparison of contents can identify a duplicate.
+      for (const file of incoming) files.push(file);
+      syncFiles();
+    }
+    function switchMode(next) {
+      mode = next;
+      for (const tab of choice.querySelectorAll('button')) {
+        const id = tab.getAttribute('aria-controls');
+        tab.setAttribute('aria-pressed', id === mode ? 'true' : 'false');
+        document.getElementById(id).hidden = id !== mode;
+      }
+      note.disabled = title.disabled = input.required = mode === 'from-files';
+      input.disabled = note.required = title.required = mode === 'from-text';
+      showFiles();
+    }
+    choice.hidden = false;
+    choice.querySelectorAll('button').forEach(tab =>
+      tab.addEventListener('click', () => switchMode(tab.getAttribute('aria-controls'))));
+    input.addEventListener('change', () => addFiles(input.files));
+    document.getElementById('clear-files').addEventListener('click', () => {
+      files = []; syncFiles(); input.focus();
+    });
+    for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, event => {
+      event.preventDefault(); drop.classList.add('drag');
+    });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+    drop.addEventListener('drop', event => {
+      event.preventDefault(); drop.classList.remove('drag');
+      if (canManage) addFiles(event.dataTransfer.files);
+      else { input.files = event.dataTransfer.files; addFiles(input.files); }
+    });
+    document.querySelector('.filters')?.addEventListener('input', () => { dirty = true; });
+    form.addEventListener('input', () => {
+      dirty = true;
+      document.getElementById('note-count').textContent = 'Znaki: ' + note.value.length;
+      note.setCustomValidity(!note.disabled && !note.value.trim() ? 'Wpisz treść notatki.' : '');
+      title.setCustomValidity(!title.disabled && !title.value.trim() ? 'Podaj tytuł.' : '');
+    });
+    form.addEventListener('submit', event => {
+      if (form.dataset.busy) return event.preventDefault();
+      form.dataset.busy = '1';
+      document.getElementById('upload-state').hidden = false;
+      button.disabled = true;
+    });
+    window.addEventListener('pageshow', () => {
+      delete form.dataset.busy;
+      showPolicy();
+      document.getElementById('upload-state').hidden = true;
+      files = Array.from(input.files);
+      showFiles();
+    });
+    document.getElementById('note-count').textContent = 'Znaki: ' + note.value.length;
+    switchMode(mode);
+  }
+  document.querySelectorAll('.delete-form').forEach(item => item.addEventListener('submit', event => {
+    if (!confirm('Usunąć „' + item.dataset.name + '” wraz z fragmentami z bazy wiedzy?')) event.preventDefault();
+  }));
+  function closeMenus(except) {
+    document.querySelectorAll('.actions details[open]').forEach(menu => {
+      if (menu !== except) menu.open = false;
+    });
+  }
+  document.addEventListener('click', event => closeMenus(event.target.closest('.actions details')));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      document.querySelector('.actions details[open] summary')?.focus();
+      closeMenus(null);
+    }
+  });
+  const inventory = document.getElementById('model-status');
+  if (inventory) {
+    const status = inventory.querySelector('[role=status]');
+    async function check() {
+      status.textContent = 'Sprawdzam modele…';
+      try {
+        const response = await fetch(inventory.dataset.url, {cache:'no-store'});
+        if (!response.ok || response.redirected) throw new Error();
+        const data = await response.json();
+        if (data.reason) { status.textContent = data.reason; return; }
+        const label = (name, available) => name + (available ? ' — dostępny' : ' — brak modelu');
+        status.textContent = 'Indeksowanie: ' + label(data.embed_name, data.embed) +
+          '. Odpowiedzi: ' + label(data.chat_name, data.chat) + '.';
+      } catch {
+        status.textContent = 'Nie udało się sprawdzić stanu. Odśwież stronę lub zaloguj się ponownie.';
+      }
+    }
+    inventory.addEventListener('toggle', () => { if (inventory.open) check(); });
+    inventory.querySelector('button').addEventListener('click', check);
+  }
+  const progress = document.getElementById('queue-progress');
+  if (progress?.dataset.active !== 'true') return;
+  let failures = 0;
+  async function poll() {
+    try {
+      const result = await fetch(progress.dataset.url, {cache:'no-store', credentials:'same-origin'});
+      if (!result.ok || result.redirected) throw new Error();
+      const data = await result.json();
+      const job = data.job;
+      document.querySelectorAll('[data-count]').forEach(b => {
+        b.textContent = Number(data.counts[b.dataset.count]);
+      });
+      if (!data.active) {
+        if (!dirty && !document.querySelector('.actions details[open]')) return location.reload();
+        progress.closest('.queue').querySelector('h2').textContent = 'Zadanie zakończone';
+        progress.textContent = 'Dokończ edycję formularza lub odśwież listę.';
+        document.getElementById('refresh-list').hidden = false;
+        return;
+      }
+      failures = 0;
+      if (job?.total) {
+        const meter = document.getElementById('queue-meter');
+        meter.max = job.total; meter.value = job.succeeded + job.failed;
+        progress.textContent = 'Przetworzono ' + meter.value + ' z ' + job.total + '. Błędy: ' + job.failed + '.';
+      } else progress.textContent = 'Oczekiwanie na rozpoczęcie zadania…';
+    } catch {
+      if (++failures >= 3) {
+        progress.textContent = 'Nie udało się pobrać stanu kolejki.';
+        document.getElementById('refresh-list').hidden = false;
+        return;
+      }
+    }
+    setTimeout(poll, 2500);
+  }
+  setTimeout(poll, 1200);
+})();
+</script>

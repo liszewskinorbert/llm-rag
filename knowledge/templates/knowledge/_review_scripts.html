@@ -1,0 +1,67 @@
+<script>
+(() => {
+  const fields = [...document.querySelectorAll('.kqg-field')];
+  const count = document.getElementById('answer-count');
+  const draft = document.getElementById('kqg-draft');
+  const approve = document.getElementById('approve-button');
+  const initiallyBlocked = approve?.disabled;
+  const saved = document.getElementById('stored-text');
+  const original = saved ? JSON.parse(saved.textContent).replace(/\r\n/g, '\n') : '';
+  const progress = document.getElementById('kqg-progress');
+  const filled = () => fields.filter(field => field.querySelector('.kqg-answer').value.trim()).length;
+  const dirty = () => !!draft && (draft.value !== original || filled() > 0);
+  let busy = false;
+
+  function update() {
+    if (count) count.textContent = 'Uzupełniono: ' + filled() + ' z ' + fields.length;
+    if (approve) approve.disabled = initiallyBlocked || dirty();
+    if (draft) document.getElementById('dirty-draft').hidden = !dirty();
+  }
+  function copy(field) {
+    const answer = field.querySelector('.kqg-answer');
+    const suggestion = field.querySelector('.kqg-suggestion');
+    if (suggestion && !answer.value.trim()) answer.value = suggestion.textContent;
+  }
+  fields.forEach(field => {
+    field.querySelector('.copy-suggestion')?.addEventListener('click', () => {copy(field); update();});
+    field.querySelector('.kqg-answer').addEventListener('input', update);
+  });
+  document.getElementById('copy-all')?.addEventListener('click', () => {fields.forEach(copy); update();});
+  draft?.addEventListener('input', update);
+  document.querySelectorAll('.fill-reason').forEach(button => button.addEventListener('click', () => {
+    const target = button.form.querySelector('[name=explanation]');
+    if (!target.value.trim()) target.value = button.form.querySelector('.reason-source').textContent.trim();
+    target.focus();
+  }));
+  document.querySelector('[href="#ledger"]')?.addEventListener('click', () => {
+    document.getElementById('ledger').open = true;
+  });
+  document.querySelectorAll('main form').forEach(form => form.addEventListener('submit', event => {
+    if (busy) return event.preventDefault();
+    const action = event.submitter?.value;
+    if (draft && form !== draft.form && dirty()) {
+      event.preventDefault(); alert('Najpierw zapisz zmiany lub scal odpowiedzi z tekstem.'); return;
+    }
+    if (['cleanup', 'validate'].includes(action) && filled()) {
+      event.preventDefault(); alert('Najpierw scal wpisane odpowiedzi albo wyczyść pola.'); return;
+    }
+    if (action === 'merge') {
+      if (!filled()) {event.preventDefault(); alert('Wpisz przynajmniej jedno uzupełnienie.'); return;}
+      if (!confirm('Czy wpisane odpowiedzi są potwierdzone i mogą trafić do dokumentu?')) return event.preventDefault();
+    }
+    busy = true;
+    progress.hidden = false;
+    event.submitter?.setAttribute('aria-busy', 'true');
+  }));
+  window.addEventListener('beforeunload', event => {
+    if (!busy && dirty()) {event.preventDefault(); event.returnValue = '';}
+  });
+  window.addEventListener('pageshow', () => {
+    busy = false;
+    progress.hidden = true;
+    document.querySelectorAll('[aria-busy]').forEach(element => element.removeAttribute('aria-busy'));
+    update();
+  });
+  update();
+})();
+</script>

@@ -1,22 +1,28 @@
 # cpu_rag department ACL v1
-from pathlib import Path
-from datetime import timedelta
-import hashlib
+import logging
+import re
+from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
-from django.db.models import Avg, Count, Q
-from django.utils import timezone
-from django.db import transaction, IntegrityError
-from django.http import HttpResponseNotAllowed, FileResponse, Http404, JsonResponse
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
+from django.db.models import Avg, Count, Q, Sum
+from django.urls import reverse
+from django.db import IntegrityError
+from site_controls.visibility import get_display
+from django.http import HttpResponseNotAllowed, FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from .models import Document, FolderSource, QueryLog, IndexingJob
+from .models import Document, FolderSource, QueryLog
 from django.views.decorators.cache import never_cache
-from .department_acl import department_filter, department_groups, choose_department, require_admin, is_admin, visible_logs, scope_token
+from .department_acl import department_filter, department_groups, choose_department, require_admin, is_admin, visible_logs
 from . import workbench_documents
+from .text_search import search_text
+from .ai_providers import AIProviderError
 
-from .rag import ALLOWED, ask_with_diagnostics
+logger = logging.getLogger(__name__)
+
+from .rag import ask_with_diagnostics
 from .sync import resolve_folder, sync_folder
 
 
@@ -24,27 +30,44 @@ from .sync import resolve_folder, sync_folder
 @never_cache
 def home(request):
     documents = Document.objects.filter(department_filter(request.user))
+    ready = documents.filter(status="ready")
+    selected = None
+    raw_id = request.POST.get("document", request.GET.get("document", ""))
+    if raw_id:
+        if not re.fullmatch(r"[1-9][0-9]{0,17}", raw_id):
+            raise Http404
+        selected = get_object_or_404(ready.only("pk", "filename", "index_mode"), pk=int(raw_id))
+        ready = ready.filter(pk=selected.pk)
+    stats = ready.aggregate(total=Count("pk"), text=Count("pk", filter=Q(index_mode="text")))
+    text_only = bool(stats["total"] and stats["total"] == stats["text"])
     context = {
-        'documents': documents.order_by('-uploaded_at'),
-        'pending_count': documents.filter(status='pending').count(),
-        'failed_count': documents.filter(status='failed').count(),
-        'index_job': IndexingJob.objects.filter(owner=request.user).first(),
+        "selected_doc": selected, "ready_count": stats["total"], "text_count": stats["text"],
+        "text_only": text_only, "use_text": text_only or request.POST.get("mode") == "text",
     }
     if request.method == 'POST' and request.POST.get('action') == 'ask':
-        question = request.POST.get('question', '').strip()[:1500]
-        context['question'] = question
-        if question:
+        question = request.POST.get('question', '').strip()
+        context['question'] = question[:1500]
+        if not question or len(question) > 1500:
+            messages.error(request, "Wpisz pytanie lub frazę o długości do 1500 znaków.")
+        elif context["use_text"]:
+            context["searched"] = True
+            context["matches"] = search_text(request.user, question, document_id=selected.pk if selected else None)
+        else:
+            options = {"document_id": selected.pk} if selected else {}
+            if request.user.is_staff and request.POST.get('rag_cloud_consent') == '1':
+                options['cloud_consent'] = True
+            if is_admin(request.user) and request.POST.get('rag_fresh') == '1':
+                options.update(bypass_cache=True, detailed=True)
+                context['rag_fresh'] = True
             try:
-                options = {}
-                # Explicit approval for this request only; never trust the POST for staff permissions.
-                if request.user.is_staff and request.POST.get('rag_cloud_consent') == '1':
-                    options['cloud_consent'] = True
-                if is_admin(request.user) and request.POST.get('rag_fresh') == '1':
-                    options.update(bypass_cache=True, detailed=True)
-                    context['rag_fresh'] = True
                 context['answer'], context['sources'], context['diagnostics'] = ask_with_diagnostics(request.user, question, **options)
-            except Exception as exc:
-                messages.error(request, f'Nie udało się wygenerować odpowiedzi: {exc}')
+            except AIProviderError as exc:
+                messages.error(request, f"{exc} Możesz wyszukać fragmenty bez AI.")
+            except (PermissionError, PermissionDenied):
+                messages.error(request, "Uprawnienia do dokumentów zmieniły się. Ponów pytanie.")
+            except Exception:
+                logger.exception("Nie udało się utworzyć odpowiedzi.")
+                messages.error(request, "Nie udało się utworzyć odpowiedzi. Spróbuj wyszukiwania tekstowego lub skontaktuj się z administratorem.")
     return render(request, 'knowledge/home.html', context)
 
 
@@ -61,80 +84,98 @@ def delete(request, pk):
 @login_required
 @never_cache
 def download_document(request, pk):
-    doc = get_object_or_404(Document.objects.filter(department_filter(request.user)), pk=pk)
+    visible = Document.objects.filter(department_filter(request.user))
+    if not is_admin(request.user):
+        visible = visible.filter(Q(owner=request.user) | Q(status__in=("ready", "superseded")))
+    doc = get_object_or_404(visible.only("filename", "file"), pk=pk)
     try:
         stream = doc.file.open('rb')
-    except (FileNotFoundError, OSError):
+    except (OSError, ValueError):
         raise Http404('Brak pliku.')
-    return FileResponse(stream, as_attachment=False, filename=doc.filename)
+    response = FileResponse(stream, as_attachment=not doc.filename.lower().endswith(".pdf"), filename=doc.filename)
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @login_required
 @never_cache
 def statistics(request):
-    allowed_log_ids = [entry.pk for entry in visible_logs(request.user, QueryLog.objects.filter(owner=request.user))]
+    folders = FolderSource.objects.filter(department_filter(request.user)).select_related("department").annotate(
+        draft_count=Count("documents", filter=Q(documents__status="review", documents__in=Document.objects.filter(
+            department_filter(request.user)
+        ))),
+    ).order_by("department__name", "relative_path")
+    context = {
+        "folders": folders, "can_manage_folders": is_admin(request.user),
+        "folder_departments": department_groups(request.user),
+        "sync_enabled": bool(settings.RAG_SYNC_ROOT),
+        "sync_root": settings.RAG_SYNC_ROOT if is_admin(request.user) else "",
+    }
+    if get_display(request).get("stats"):
+        context.update(_statistics_summary(request))
+    return render(request, "knowledge/stats.html", context)
+
+
+def _statistics_summary(request):
+    log_refs = QueryLog.objects.filter(owner=request.user).only("pk", "sources", "target_document_id")
+    allowed_log_ids = [entry.pk for entry in visible_logs(request.user, log_refs)]
     logs = QueryLog.objects.filter(owner=request.user, pk__in=allowed_log_ids)
     stats = logs.aggregate(total=Count('id'), avg_ms=Avg('total_ms'), hits=Count('id', filter=Q(cache_hit=True)),
                            good=Count('id', filter=Q(feedback='good')), bad=Count('id', filter=Q(feedback='bad')))
     docs = Document.objects.filter(department_filter(request.user))
+    totals = docs.aggregate(
+        documents=Count("pk"), ready=Count("pk", filter=Q(status="ready")),
+        chunks=Sum("chunk_count", filter=Q(status="ready"), default=0),
+    )
     document_usage = {}
     for row in logs.only('sources'):
         for source in row.sources:
             key = source.get('document_id')
             if key is not None:
                 document_usage[key] = document_usage.get(key, 0) + 1
-    popular = [{'filename': name, 'count': document_usage.get(pk, 0)} for pk, name in docs.values_list('pk','filename')]
+    popular = [{"filename": name, "count": document_usage[pk]}
+               for pk, name in docs.filter(pk__in=document_usage).values_list("pk", "filename")]
     popular.sort(key=lambda item: item['count'], reverse=True)
-    return render(request, 'knowledge/stats.html', {
-        'stats': stats, 'doc_count': docs.count(), 'ready_count': docs.filter(status='ready').count(),
-        'chunk_count': sum(d.chunk_count for d in docs.filter(status='ready')),
+    return {
+        'stats': stats, 'doc_count': totals["documents"], 'ready_count': totals["ready"],
+        'chunk_count': totals["chunks"],
         'popular': popular[:20],
-        'folders': FolderSource.objects.filter(department_filter(request.user)).select_related('department'),
-        'can_manage_folders': is_admin(request.user),
-        'folder_departments': department_groups(request.user),
-        'sync_enabled': bool(settings.RAG_SYNC_ROOT),
-        'sync_root': settings.RAG_SYNC_ROOT if is_admin(request.user) else '',
-    })
+    }
 
 
 @login_required
 @never_cache
 def history(request):
-    """Domyślnie pokazuj tylko nieocenione; ocenione są dostępne osobno.
+    """Deduplicate only within a question's scope, before splitting feedback tabs."""
+    status = request.GET.get("status", "pending")
+    if status not in ("pending", "rated", "all"):
+        status = "pending"
+    query = request.GET.get("q", "").strip()[:120]
+    logs = QueryLog.objects.filter(owner=request.user).order_by("-created_at", "-pk")
+    if query:
+        logs = logs.filter(question__iregex=re.escape(query))
 
-    Zachowujemy wszystkie oceny w DB, a duplikaty historyczne scalane są
-    przed podziałem na zakładki (zawsze najnowsza wersja pytania).
-    """
-    status = request.GET.get('status', 'pending')
-    if status not in ('pending', 'rated', 'all'):
-        status = 'pending'
-
-    logs = QueryLog.objects.filter(owner=request.user).order_by('-created_at', '-pk')
-    seen = set()
-    pending = []
-    rated = []
-    for entry in visible_logs(request.user, logs):
-        normalized = ' '.join(entry.question.split()).casefold()
-        if normalized in seen:
+    # Do not keep full prompts, answers and citations for the entire archive in memory.
+    seen, pending, rated = set(), [], []
+    metadata = logs.only("pk", "question", "feedback", "sources", "target_document_id")
+    for entry in visible_logs(request.user, metadata):
+        key = (" ".join(entry.question.split()).casefold(), entry.target_document_id)
+        if key in seen:
             continue
-        seen.add(normalized)
-        if entry.feedback:
-            rated.append(entry)
-        else:
-            pending.append(entry)
-
-    if status == 'rated':
-        queries = rated[:100]
-    elif status == 'all':
-        queries = (pending + rated)[:100]
-    else:
-        queries = pending[:100]
-
-    return render(request, 'knowledge/history.html', {
-        'queries': queries,
-        'history_status': status,
-        'pending_total': len(pending),
-        'rated_total': len(rated),
+        seen.add(key)
+        (rated if entry.feedback else pending).append(entry.pk)
+    ids = rated if status == "rated" else pending + rated if status == "all" else pending
+    page = Paginator(ids, 25).get_page(request.GET.get("page"))
+    items = {q.pk: q for q in visible_logs(request.user, logs.filter(pk__in=page.object_list))}
+    queries = [items[pk] for pk in page.object_list if pk in items]
+    targets = {entry.target_document_id for entry in queries if entry.target_document_id}
+    titles = dict(Document.objects.filter(department_filter(request.user), pk__in=targets)
+                  .values_list("pk", "filename"))
+    for entry in queries:
+        entry.target_title = titles.get(entry.target_document_id)
+    return render(request, "knowledge/history.html", {
+        "queries": queries, "history_page": page, "query": query,
+        "history_status": status, "pending_total": len(pending), "rated_total": len(rated),
     })
 
 
@@ -158,7 +199,16 @@ def feedback(request, pk):
         else:
             get_object_or_404(QueryLog, pk=pk, owner=request.user)
             messages.info(request, 'Ta odpowiedź ma już zatwierdzoną ocenę. Nie można jej zmienić.')
-    return redirect('history')
+    filters = {}
+    if request.POST.get("status") in {"all", "rated"}:
+        filters["status"] = request.POST["status"]
+    if query := request.POST.get("q", "").strip()[:120]:
+        filters["q"] = query
+    if re.fullmatch(r"[1-9][0-9]{0,8}", request.POST.get("page", "")):
+        filters["page"] = request.POST["page"]
+    if filters:
+        return redirect(reverse("history") + "?" + urlencode(filters))
+    return redirect("history")
 
 
 @login_required
@@ -178,9 +228,11 @@ def add_folder(request):
         try:
             resolve_folder(folder)
             folder.save()
-            messages.success(request, 'Dodano katalog. Indeksowanie uruchom poleceniem sync_rag_folders.')
-        except Exception as exc:
-            messages.error(request, f'Nie można dodać katalogu: {exc}')
+            messages.success(request, 'Dodano źródło. Użyj przycisku „Skanuj folder”, aby sprawdzić nowe pliki.')
+        except IntegrityError:
+            messages.error(request, 'Ten folder jest już skonfigurowany dla wybranego działu.')
+        except (ValueError, OSError):
+            messages.error(request, 'Sprawdź, czy folder istnieje w katalogu działu i nie jest dowiązaniem.')
     return redirect('statistics')
 
 
@@ -208,12 +260,14 @@ def sync_folder_now(request, pk):
     try:
         result = sync_folder(folder, defer_index=True)
         details = (f"Dodano: {result['added']}, zmieniono: {result['updated']}, "
-                   f"bez zmian: {result['unchanged']}, w kolejce: {result['queued']}, usunięto: {result['deleted']}.")
+                   f"bez zmian: {result['unchanged']}, duplikaty: {result['duplicates']}, do sprawdzenia: {result['queued']}.")
         if result['errors']:
             messages.warning(request, 'Synchronizacja z błędami. ' + details +
                              ' Pierwszy błąd: ' + result['errors'][0])
         else:
-            messages.success(request, 'Skanowanie folderu zakończone. ' + details + ' Aby utworzyć embeddingi uruchom process_rag_queue.')
+            messages.success(request, 'Skanowanie folderu zakończone. ' + details)
+        if result["queued"]:
+            return redirect(reverse("documents") + "?" + urlencode({"folder": folder.pk, "status": "review"}) + "#library")
     except Exception as exc:
         folder.last_error = str(exc)[:2000]
         folder.save(update_fields=['last_error'])

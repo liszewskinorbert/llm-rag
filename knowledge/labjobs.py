@@ -11,6 +11,7 @@ from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect
 from site_controls.models import SiteDisplay
+from . import __version__
 from .benchmark import BenchmarkRun, canonical_hash, snapshot, previous, generate, manual, execute
 from .natural419 import natural
 from .retrieval419 import MODE, eligible, execute_search
@@ -46,8 +47,8 @@ def start(request, runs, base=None):
     if not cases or any(c['doc'] and c['doc'] not in allowed for c in cases):
         messages.error(request,'Brak odpowiednich wzorców lub źródeł. Sprawdź indeks albo dodaj pytania ręczne.')
         return redirect(request.path)
-    cfg.update(mode=MODE if retrieval else 'Ollama',version='4.19.5.4',heartbeat=time.time())
-    label = request.POST.get('label','').strip()[:80] or ('Powtórka #'+str(base.pk) if base else '4.19.5.4 · '+('Odporność językowa' if kind=='robust' else cases[0]['kind']))
+    cfg.update(mode=MODE if retrieval else 'Ollama',version=__version__,heartbeat=time.time())
+    label = request.POST.get('label','').strip()[:80] or ('Powtórka #'+str(base.pk) if base else __version__+' · '+('Odporność językowa' if kind=='robust' else cases[0]['kind']))
     with transaction.atomic():
         # Pierwszy zapis serializuje równoległe kliknięcia w SQLite i PostgreSQL.
         if not SiteDisplay.objects.filter(pk=1,quality_lab=True).update(quality_lab=F('quality_lab')):

@@ -1,0 +1,26 @@
+{% for id in review.report.exact_ids %}<p class="warning">Identyczna treść: dokument #{{ id }}</p>{% endfor %}{% for item in comparison_rows %}<div style="border-top:1px solid #64748b;padding:12px 0">
+<p><a href="{% url 'download_document' item.id %}">Dokument #{{ item.id }} — {{ item.name }}</a> — <strong>{{ item.label }}</strong>: {{ item.reason }}</p>
+<p><strong>Zalecenie:</strong> {{ item.recommendation }}</p>
+{% if item.decision %}<p>Decyzja zapisana: {% if item.decision.action == 'keep' %}zachowaj oba{% else %}scalono; powiązany dokument zostanie wyłączony dopiero po udanym indeksowaniu{% endif %}. {{ item.decision.explanation }}</p>{% if item.decision.action == 'keep' %}<form method="post" class="resolution-form">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+<input type="hidden" name="candidate_id" value="{{ item.id }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> Potwierdzam cofnięcie decyzji</label>
+<button name="action" value="clear_resolution">Cofnij decyzję</button></form>
+{% endif %}
+{% elif item.can_keep or item.can_merge %}
+{% if item.can_keep %}<form method="post" class="resolution-form">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+<input type="hidden" name="candidate_id" value="{{ item.id }}">
+<label>Uzasadnienie zachowania obu dokumentów<textarea name="explanation" rows="2" maxlength="2000" required></textarea></label>
+<button type="button" class="fill-reason">Wstaw uzasadnienie na podstawie analizy AI</button><pre class="reason-source" hidden>{{ item.reason }}</pre>
+<label><input type="checkbox" name="confirmed" value="yes" required> Potwierdzam, że obie instrukcje są potrzebne i nie są sprzeczne.</label>
+<button name="action" value="keep_related">Zachowaj oba dokumenty</button></form>
+{% endif %}
+{% if item.can_merge %}<form method="post" class="resolution-form">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+<input type="hidden" name="candidate_id" value="{{ item.id }}">
+<label><input type="checkbox" name="consent" value="yes" required> Zezwalam na przesłanie pełnej treści obu dokumentów do OpenAI.</label>
+<label><input type="checkbox" name="confirmed" value="yes" required> Po moim końcowym zatwierdzeniu i udanym indeksowaniu dokument powiązany ma zostać wyłączony z aktywnego indeksu.</label>
+<button name="action" value="merge_related">Scal oba dokumenty przez AI</button></form>
+{% endif %}
+{% elif not item.fresh %}<p class="warning">Porównanie nieaktualne. Uruchom ponowną weryfikację, aby podjąć decyzję.</p>{% endif %}</div>{% empty %}<p>Brak kandydatów semantycznych.</p>{% endfor %}

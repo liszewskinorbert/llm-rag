@@ -2,9 +2,14 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from .runtime import database, django_secret
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'dev-only-key-change-before-deploy')
+DATA_DIR = Path(os.getenv("RAG_DATA_DIR") or BASE_DIR).expanduser().resolve()
+SECRET_KEY = django_secret(DATA_DIR)
+RAG_USAGE_DB_PATH = DATA_DIR / "rag_usage_private.sqlite3"
+if DATA_DIR != BASE_DIR:
+    AI_SECRET_KEY_FILE = DATA_DIR / "secret" / "credential.key"
 DEBUG = os.getenv('DJANGO_DEBUG', '0') == '1'
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('DJANGO_ALLOWED_HOSTS', '127.0.0.1,localhost').split(',') if h.strip()]
 INSTALLED_APPS = ['knowledge.department_admin.DepartmentAdminConfig', 'django.contrib.auth', 'django.contrib.contenttypes', 'django.contrib.sessions', 'django.contrib.messages', 'django.contrib.staticfiles', 'knowledge']
@@ -12,14 +17,17 @@ MIDDLEWARE = ['django.middleware.security.SecurityMiddleware', 'django.contrib.s
 ROOT_URLCONF = 'config.urls'
 TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'DIRS': [], 'APP_DIRS': True, 'OPTIONS': {'context_processors': ['django.template.context_processors.debug', 'django.template.context_processors.request', 'django.contrib.auth.context_processors.auth', 'django.contrib.messages.context_processors.messages']}}]
 WSGI_APPLICATION = 'config.wsgi.application'
-DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'db.sqlite3'}}
+DATABASES = {'default': database(DATA_DIR)}
 AUTH_PASSWORD_VALIDATORS = [{'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'}, {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'}, {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'}, {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'}]
 LANGUAGE_CODE = 'pl'
 TIME_ZONE = 'Europe/Warsaw'
 USE_I18N = True
 USE_TZ = True
-STATIC_URL = 'static/'
-MEDIA_ROOT = BASE_DIR / 'media'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / '.staticfiles'
+if STATIC_ROOT.is_dir() and not DEBUG:
+    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
+MEDIA_ROOT = DATA_DIR / 'media'
 MEDIA_URL = 'media/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGIN_URL = '/accounts/login/'
@@ -85,3 +93,8 @@ RAG_ACL_ALLOW_REMOTE_MODELS = _acl_getenv('RAG_ACL_ALLOW_REMOTE_MODELS', '0') ==
 
 # Explicit cloud consent policy for knowledge quality review; off by default.
 KQG_CLOUD_DEPARTMENTS = tuple(x.strip() for x in os.getenv("KQG_CLOUD_DEPARTMENTS", "").split(",") if x.strip())
+
+# Local validation is available by default on a local-only installation.
+KQG_LOCAL_REVIEW = os.getenv('KQG_LOCAL_REVIEW', '1' if not KQG_CLOUD_DEPARTMENTS else '0') == '1'
+RAG_PDF_OCR = os.getenv('RAG_PDF_OCR', '0') == '1'
+RAG_OCR_LANG = os.getenv('RAG_OCR_LANG', 'pol')

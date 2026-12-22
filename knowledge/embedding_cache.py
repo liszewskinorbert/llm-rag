@@ -1,6 +1,5 @@
 """Persistent local-only document embedding cache. No raw text is persisted here."""
 import logging
-from urllib.parse import urlparse
 import requests
 from django.conf import settings
 from django.db import DatabaseError
@@ -20,10 +19,7 @@ def local_signature():
     endpoint = (cfg.ollama_url if cfg else settings.OLLAMA_URL).rstrip('/')
     options = cfg.ollama_embed_extra if cfg else {}
     try:
-        parsed = urlparse(endpoint)
-        if (parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', '::1')
-                or parsed.port != 11434 or parsed.username or parsed.password or parsed.path
-                or parsed.query or parsed.fragment):
+        if not ai.is_local_ollama(endpoint):
             return None
         response = requests.get(endpoint + '/api/tags', timeout=5, allow_redirects=False)
         if response.status_code != 200:

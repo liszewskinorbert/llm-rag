@@ -1,0 +1,45 @@
+{% extends "knowledge/document_base.html" %}
+{% block title %}Popraw tekst{% endblock %}
+{% block heading %}
+<a class="back" href="{{ back }}">{% include "knowledge/_document_icon.html" with icon="arrow" %}Wróć do podglądu</a>
+<div class="heading">
+  <div>
+    <div class="eyebrow">{{ doc.department.name }} · {{ doc.filename }}</div>
+    <h1>Popraw tekst</h1>
+    <p class="muted">Oryginalny plik pozostanie bez zmian. Po zapisaniu sprawdzisz wersję do wyszukiwania.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<form class="panel stack" method="post">
+  {% csrf_token %}
+  <input type="hidden" name="version" value="{{ version }}">
+  <label class="field">Treść dokumentu
+    <textarea id="draft" name="draft" rows="15" maxlength="{{ max_chars }}" required>{{ draft }}</textarea>
+  </label>
+  <small>Możesz używać nagłówków Markdown. W pliku PDF zachowaj nagłówki stron, ich kolejność i puste wiersze między stronami. Dzięki temu cytaty nadal wskażą właściwą stronę.</small>
+  <div class="row">
+    <button class="primary" name="action" value="save">Zapisz i sprawdź</button>
+    <a class="button" href="{{ back }}">Anuluj</a>
+    {% if edited %}<button class="quiet" id="reset" name="action" value="reset" formnovalidate>Przywróć tekst z pliku</button>{% endif %}
+  </div>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const draft = document.getElementById('draft');
+  const checkChanges = e => {
+    if (draft.value !== draft.defaultValue) { e.preventDefault(); e.returnValue = ''; }
+  };
+  window.addEventListener('beforeunload', checkChanges);
+  draft.form.addEventListener('submit', event => {
+    if (event.submitter?.id === 'reset' && !confirm('Odrzucić poprawki i odczytać tekst z oryginalnego pliku?')) {
+      event.preventDefault();
+      return;
+    }
+    window.removeEventListener('beforeunload', checkChanges);
+  });
+})();
+</script>
+{% endblock %}

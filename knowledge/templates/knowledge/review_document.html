@@ -1,45 +1,167 @@
-<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Analiza wiedzy</title><style>
-:root{color-scheme:dark}body{background:#0b1120;color:#eff6ff;font:16px/1.5 system-ui;margin:0}main{max-width:1100px;margin:auto;padding:28px}section{background:#111b2d;border:1px solid #364865;padding:20px;border-radius:16px;margin:16px 0}textarea{box-sizing:border-box;width:100%;padding:12px;background:#0d1729;color:#eff6ff;border:1px solid #64748b;border-radius:8px;font:inherit}button{padding:10px 15px;border:0;border-radius:8px;background:#94f3db;color:#071c18;font-weight:700;margin:5px;cursor:pointer}a{color:#94f3db}pre{white-space:pre-wrap;overflow-wrap:anywhere}label{display:block;margin:10px 0}.warning{color:#ffd69a}button:disabled{opacity:.5;cursor:not-allowed}</style>{% include 'knowledge/_theme_public.html' %}</head><body class="rag-ui"><main>{% include 'site_controls/navigation.html' %}<a href="{% url 'documents' %}">← Dokumenty</a><h1>Analiza jakości wiedzy</h1><p>{{ doc.filename }} · {{ doc.department.name }} · {{ doc.status }}</p>{% for message in messages %}<section>{{ message }}</section>{% endfor %}
-<form method="post">{% csrf_token %}<section><label><input type="checkbox" name="consent" value="yes" required> Potwierdzam, że dokument oraz powiązane fragmenty działu mogą zostać przesłane do OpenAI. Nie zawierają danych niedopuszczonych do chmury.</label><button name="action" value="analyze">{% if review %}Zweryfikuj zapisany dokument{% else %}Analizuj dokument w OpenAI{% endif %}</button></section></form>
-{% if review %}<section><h2>{{ review.report.kind }}</h2><p>{{ review.report.summary }}</p><h3>Informacje obecne</h3><ul>{% for item in review.report.present %}<li>{{ item }}</li>{% endfor %}</ul><h3>Podobna wiedza — porównanie i scalanie dwóch dokumentów</h3><p>Scalanie dwóch dokumentów wykonuje się przy dokumencie powiązanym poniżej. Zwykłe powiązanie tematyczne nie wymaga scalenia. W razie powtórzonych lub brakujących ocen system wykona najwyżej jedną dodatkową próbę porównania.</p>{% for id in review.report.exact_ids %}<p class="warning">Identyczna treść: dokument #{{ id }}</p>{% endfor %}{% for item in comparison_rows %}<div style="border-top:1px solid #64748b;padding:12px 0"><p><a href="{% url 'download_document' item.id %}">Dokument #{{ item.id }} — {{ item.name }}</a> — <strong>{{ item.label }}</strong>: {{ item.reason }}</p><p><strong>Zalecenie:</strong> {{ item.recommendation }}</p>
-{% if item.decision %}<p>Decyzja zapisana: {% if item.decision.action == 'keep' %}zachowaj oba{% else %}scalono; powiązany dokument zostanie wyłączony dopiero po udanym indeksowaniu{% endif %}. {{ item.decision.explanation }}</p>{% if item.decision.action == 'keep' %}<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}"><input type="hidden" name="candidate_id" value="{{ item.id }}"><label><input type="checkbox" name="confirmed" value="yes" required> Potwierdzam cofnięcie decyzji</label><button name="action" value="clear_resolution">Cofnij decyzję</button></form>{% endif %}
-{% elif item.can_keep or item.can_merge %}
-{% if item.can_keep %}<form method="post" class="resolution-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}"><input type="hidden" name="candidate_id" value="{{ item.id }}"><label>Uzasadnienie zachowania obu dokumentów<textarea name="explanation" rows="2" maxlength="2000" required></textarea></label><button type="button" class="fill-reason">Wstaw uzasadnienie na podstawie analizy AI</button><pre class="reason-source" hidden>{{ item.reason }}</pre><label><input type="checkbox" name="confirmed" value="yes" required> Potwierdzam, że obie instrukcje są potrzebne i nie są sprzeczne.</label><button name="action" value="keep_related">Zachowaj oba dokumenty</button></form>{% endif %}
-{% if item.can_merge %}<form method="post" class="resolution-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}"><input type="hidden" name="candidate_id" value="{{ item.id }}"><label><input type="checkbox" name="consent" value="yes" required> Zezwalam na przesłanie pełnej treści obu dokumentów do OpenAI.</label><label><input type="checkbox" name="confirmed" value="yes" required> Po moim końcowym zatwierdzeniu i udanym indeksowaniu dokument powiązany ma zostać wyłączony z aktywnego indeksu.</label><button name="action" value="merge_related">Scal oba dokumenty przez AI</button></form>{% endif %}
-{% elif not item.fresh %}<p class="warning">Porównanie nieaktualne. Zaznacz zgodę na górze strony i kliknij „Zweryfikuj zapisany dokument”, aby udostępnić aktualne decyzje.</p>{% endif %}</div>{% empty %}<p>Brak kandydatów semantycznych.</p>{% endfor %}</section>
-<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}"><section><h2>1. Braki i uzupełnienia</h2><p><strong>Cykle automatycznego scalania: {{ review_state.cycles }} / {{ max_cycles }}</strong></p>{% if cycle_limit %}<p class="warning">Limit osiągnięty. Popraw tekst ręcznie i zweryfikuj albo przekaż pytanie administratorowi. Nie nastąpi automatyczne zatwierdzenie.</p>{% endif %}
-<p>AI proponuje treść do potwierdzenia. Użyj tylko propozycji zgodnych z rzeczywistymi zasadami organizacji. Puste pola pozostaną nierozwiązane.</p>
-{% if open_issues %}<button type="button" id="copy-all">Wstaw wszystkie propozycje AI</button><p id="answer-count" aria-live="polite"></p>{% endif %}
-{% for f in open_issues %}<div class="kqg-field" style="border-top:1px solid #64748b;padding:12px 0">
-<label for="field_{{ forloop.counter0 }}"><strong>{{ f.id }} — {{ f.label }} {% if f.critical %}<span class="warning">(kluczowe)</span>{% endif %}</strong><br>{{ f.question }}<br><small>{{ f.reason }}</small></label>
-{% if f.suggestion %}<p><strong>Propozycja AI (niepotwierdzona):</strong></p><pre class="kqg-suggestion">{{ f.suggestion }}</pre><button type="button" class="copy-suggestion">Wstaw propozycję do odpowiedzi</button>{% else %}<p>Podaj rzeczywistą informację — AI nie ma podstaw do samodzielnego uzupełnienia.</p>{% endif %}
-<textarea id="field_{{ forloop.counter0 }}" name="field_{{ forloop.counter0 }}" class="kqg-answer" rows="3" placeholder="Wpisz lub wstaw i popraw propozycję"></textarea>
-</div>{% empty %}<p>Model nie wskazał braków.</p>{% endfor %}</section><section><h2>2. Aktualna treść dokumentu</h2><p>Nie musisz samodzielnie wstawiać odpowiedzi do tekstu. Kliknięcie przycisku scalania spowoduje automatyczne rozmieszczenie uzupełnień i ponowną analizę. Po zakończeniu tutaj zobaczysz zapisaną wersję scaloną.</p><textarea id="kqg-draft" name="draft" rows="18">{{ review.draft }}</textarea><label><input type="checkbox" name="consent" value="yes" required> Zezwalam na analizę tej treści i kandydatów w OpenAI.</label><button name="action" value="merge" id="merge-button" {% if cycle_limit or not open_issues %}disabled{% endif %}>Scal uzupełnienia autora i sprawdź</button><button name="action" value="cleanup" {% if cycle_limit %}disabled{% endif %}>Uporządkuj i przebuduj dokument przez AI</button><p id="kqg-progress" role="status" hidden>Trwa operacja AI. Nie zamykaj strony ani nie wysyłaj ponownie formularza.</p><button name="action" value="validate">Sprawdź ręcznie poprawioną treść</button><p>Akceptacja dotyczy ostatniej zapisanej i zweryfikowanej wersji, nie niezapisanych zmian w polu tekstowym.</p><button id="approve-button" name="action" value="approve" {% if blocked %}disabled{% endif %}>Zatwierdź i wrzuć do kolejki</button>{% if blocked %}<div class="warning"><strong>Indeksowanie zablokowane — przyczyny:</strong><ul>
-{% for reason in block_reasons %}<li>{{ reason }}</li>{% endfor %}</ul><p>Brak pytań do autora nie oznacza braku konfliktów z innymi dokumentami. Nie zmieniaj faktów tylko w celu usunięcia blokady.</p></div>{% endif %}</section></form><section><h2>3. Rejestr pytań i odpowiedzi</h2><p>Odpowiedzi i decyzje są przechowywane oddzielnie od dokumentu.</p>
-{% if open_issues %}<form method="post" class="resolution-form">{% csrf_token %}
-<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
-<p>AI wyszuka odpowiedzi na wszystkie otwarte pytania w zapisanej treści. Drugie zapytanie sprawdzi cytaty i ewentualne sprzeczności. Nie zostaną wygenerowane nowe pytania ani embeddingi.</p>
-<label><input type="checkbox" name="consent" value="yes" required> Zezwalam na analizę zapisanej treści i pytań w OpenAI.</label>
-<label><input type="checkbox" name="confirmed" value="yes" required> Zezwalam na automatyczne zamknięcie pytań potwierdzonych w obu ocenach AI.</label>
-<button name="action" value="auto_resolve_questions">Automatycznie rozstrzygnij wszystkie otwarte pytania</button></form>{% endif %}
-{% for issue in review_state.issues %}<details {% if issue.status == 'open' %}open{% endif %}><summary>{{ issue.id }} — {{ issue.label }} — {% if issue.status == 'resolved' %}Rozwiązane{% else %}Otwarte{% endif %}</summary><p>{{ issue.question }}</p>{% for a in issue.answers %}<p><strong>Odpowiedź autora:</strong> {{ a.text }}</p>{% endfor %}{% if issue.evidence %}<p><strong>Dowód w tekście:</strong> {{ issue.evidence }}</p>{% endif %}{% if issue.resolution %}<p>{{ issue.resolution }}</p>{% endif %}{% if issue.automatic_review %}<p><strong>Weryfikacja automatyczna:</strong> {% if issue.automatic_review.verified %}Dwie zgodne oceny i dosłowny cytat — zamknięto automatycznie.{% else %}Pozostawiono otwarte — brak pełnego potwierdzenia.{% endif %}</p>{% endif %}{% if issue.status == 'open' and request.user.is_superuser %}<form method="post" class="resolution-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}"><input type="hidden" name="issue_id" value="{{ issue.id }}"><label>Dosłowny fragment zapisanej treści, który rozwiązuje pytanie<textarea name="evidence" rows="3" required maxlength="3000"></textarea></label><label>Uzasadnienie<textarea name="explanation" rows="2" required maxlength="2000"></textarea></label><label><input type="checkbox" name="confirmed" value="yes" required> Potwierdzam, że zapisany dokument rozwiązuje tę kwestię i nie pozostawia rzeczywistej sprzeczności.</label><button name="action" value="resolve_question">Rozstrzygnij pytanie jako administrator</button></form>{% endif %}</details>{% empty %}<p>Brak pytań w rejestrze.</p>{% endfor %}</section><section><details><summary>Oryginał</summary><pre>{{ review.original }}</pre></details><details><summary>Historia analiz ({{ review.history|length }})</summary>{% for entry in review.history %}<details><summary>Wersja {{ forloop.counter }} — {{ entry.action }}</summary><pre>{{ entry.draft }}</pre><p>{{ entry.report.summary }}</p></details>{% endfor %}</details></section>{% endif %}<script>
-(()=>{
-const fields=[...document.querySelectorAll('.kqg-field')];
-const count=document.getElementById('answer-count');
-const draft=document.getElementById('kqg-draft');
-const approve=document.getElementById('approve-button');
-const initiallyBlocked=approve?.disabled;
-const original=draft?.value;
-function update(){const filled=fields.filter(f=>f.querySelector('.kqg-answer').value.trim()).length;if(count)count.textContent=`Uzupełniono ${filled} z ${fields.length} pól. Sprawdź treść przed scaleniem.`;if(approve)approve.disabled=initiallyBlocked||draft.value!==original||filled>0;}
-function copy(f){const a=f.querySelector('.kqg-answer'),s=f.querySelector('.kqg-suggestion');if(s&&!a.value.trim())a.value=s.textContent;}
-fields.forEach(f=>{f.querySelector('.copy-suggestion')?.addEventListener('click',()=>{copy(f);update();});f.querySelector('.kqg-answer').addEventListener('input',update);});
-document.getElementById('copy-all')?.addEventListener('click',()=>{fields.forEach(copy);update();});
-draft?.addEventListener('input',update);
-const form=draft?.form;
-let busy=false;
-form?.addEventListener('submit',e=>{if(busy){e.preventDefault();return;}if(e.submitter?.value==='cleanup' && fields.some(f=>f.querySelector('.kqg-answer').value.trim())){e.preventDefault();alert('Najpierw scal wpisane odpowiedzi albo wyczyść pola.');return;}if(e.submitter?.value==='merge'){if(!fields.some(f=>f.querySelector('.kqg-answer').value.trim())){e.preventDefault();alert('Wpisz lub wstaw przynajmniej jedno uzupełnienie.');return;}if(!confirm('Czy wszystkie wpisane odpowiedzi są potwierdzone i mogą zostać włączone do dokumentu?')){e.preventDefault();return;}}busy=true;document.getElementById('kqg-progress').hidden=false;});
-document.querySelectorAll('.fill-reason').forEach(button=>button.addEventListener('click',()=>{const f=button.form;f.querySelector('[name=explanation]').value=f.querySelector('.reason-source').textContent.trim();}));
-document.querySelectorAll('.resolution-form').forEach(f=>f.addEventListener('submit',e=>{if(draft && (draft.value!==original||fields.some(x=>x.querySelector('.kqg-answer').value.trim()))){e.preventDefault();alert('Najpierw zapisz lub wyczyść niezapisane zmiany.');return;}if(f.dataset.busy){e.preventDefault();return;}f.dataset.busy='1';const p=document.createElement('p');p.textContent='Trwa operacja, nie wysyłaj ponownie formularza.';f.appendChild(p);}));
-update();
-})();
-</script></main></body></html>
+{% extends "knowledge/document_base.html" %}
+{% block title %}Analiza wiedzy{% endblock %}
+{% block heading %}
+<a class="back" href="{{ back }}">{% include "knowledge/_document_icon.html" with icon="arrow" %}Wróć do dokumentów</a>
+<div class="heading">
+  <div>
+    <div class="eyebrow">{{ doc.department.name|default:"Bez działu" }} · Analiza wiedzy</div>
+    <h1>{{ doc.filename }}</h1>
+  </div>
+  <a class="button" href="{% url 'download_document' doc.pk %}" download>Pobierz oryginał</a>
+</div>
+{% endblock %}
+{% block content %}
+<style>
+  .library .resolution-form {display:grid; gap:12px; margin-block:14px; padding:16px; background:var(--rag-input); border-radius:12px}
+  .library .resolution-form label {display:block}
+  .library .resolution-form button {justify-self:start}
+  .library .resolution-form textarea {margin-top:5px}
+  .library .kqg-field {padding-top:12px; border-top:1px solid var(--line)}
+  .library .kqg-field button {justify-self:start}
+  .library .kqg-field small {display:block}
+  .library details p,.library details details {margin-top:10px}
+  .library #kqg-progress {position:sticky; bottom:10px; box-shadow:0 6px 24px #0006}
+</style>
+{% if readonly %}
+  <section class="panel stack">
+    <h2>{% if doc.status == "superseded" %}Zastąpiono po scaleniu{% elif doc.status == "pending" %}Dokument jest w kolejce{% else %}Trwa indeksowanie{% endif %}</h2>
+    <a href="{{ back }}">Sprawdź stan w bibliotece</a>
+  </section>
+{% else %}
+  {% if provider_issue %}
+    <div class="notice warning" role="alert">
+      <strong>Analiza jest niedostępna.</strong> {{ provider_issue }}
+      Plik pozostaje w bibliotece. Nie wysłano go do OpenAI w tym kroku.
+    </div>
+  {% endif %}
+
+  {% if not current %}
+  <section class="panel stack">
+    <h2>Sprawdź odczytaną treść</h2>
+    <p>Ten dział wymaga analizy w OpenAI. Przed wyrażeniem zgody sprawdź, czy treść można wysłać poza organizację.</p>
+    {% for note in notes %}<p class="warning">{{ note }}</p>{% endfor %}
+    {% if draft %}<pre class="preview" tabindex="0">{{ draft }}</pre>{% endif %}
+    {% if not provider_issue %}
+      <form class="stack" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="source_hash" value="{{ source_hash }}">
+        {% if review %}<input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">{% endif %}
+        <label class="check"><input type="checkbox" name="consent" value="yes" required>
+          Zezwalam na przesłanie dokumentu i powiązanych treści działu do OpenAI. Nie zawierają danych niedopuszczonych do chmury.</label>
+        <div class="row"><button class="primary" name="action" value="analyze">Rozpocznij analizę w OpenAI</button><small>Wywołania API mogą być płatne.</small></div>
+      </form>
+    {% endif %}
+  </section>
+  {% else %}
+    <section class="panel stack">
+      <div class="section-head">
+        <h2>{% if blocked %}Co wymaga uwagi?{% else %}Treść gotowa do zatwierdzenia{% endif %}</h2>
+        <a href="{% if open_issues and blocked %}#questions{% else %}#content{% endif %}">{% if open_issues and blocked %}Przejdź do pytań{% else %}Przejdź do treści{% endif %} ↓</a>
+      </div>
+      {% if block_reasons %}<ul class="warning">{% for reason in block_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+      <p><strong>{{ review.report.kind }}</strong> · {{ review.report.summary }}</p>
+      {% if review.report.present %}
+      <details>
+        <summary>Co zawiera dokument?</summary>
+        <ul>{% for item in review.report.present %}<li>{{ item }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+      {% if not provider_issue %}
+        <details>
+          <summary>Ponowna analiza zapisanej wersji</summary>
+          <form method="post" class="resolution-form">
+            {% csrf_token %}
+            <input type="hidden" name="source_hash" value="{{ source_hash }}">
+            <input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+            <label><input type="checkbox" name="consent" value="yes" required> Zezwalam na przesłanie zapisanej treści i powiązanych treści działu do OpenAI.</label>
+            <button name="action" value="analyze">Zweryfikuj zapisany dokument</button>
+          </form>
+        </details>
+      {% endif %}
+    </section>
+    {% if comparison_rows or review.report.exact_ids %}
+      <details class="panel" {% if blocked %}open{% endif %}>
+        <summary>Podobne dokumenty i decyzje ({{ comparison_rows|length }})</summary>
+        <p>Sprawdź możliwe duplikaty i sprzeczności. Zachowuj oba źródła tylko wtedy, gdy ich treści mogą bezpiecznie współistnieć.</p>
+        {% include "knowledge/_document_comparison.html" %}
+      </details>
+    {% endif %}
+
+    <form method="post" id="review-form">
+      {% csrf_token %}
+      <input type="hidden" name="revision" value="{{ review.updated_at.isoformat }}">
+      {% if open_issues %}
+        <section class="panel stack" id="questions">
+          <div class="section-head">
+            <h2>Pytania do autora ({{ open_issues|length }})</h2>
+            <a href="#ledger">Sprawdź odpowiedzi w tekście</a>
+          </div>
+          <p>Wpisz potwierdzone informacje lub popraw propozycje modelu. Połącz odpowiedzi z tekstem przyciskiem „Scal odpowiedzi i sprawdź”.</p>
+          <div class="row">
+            <button type="button" id="copy-all">Wstaw dostępne propozycje</button>
+            <small id="answer-count" aria-live="polite"></small>
+          </div>
+          {% for f in open_issues %}
+          <div class="kqg-field stack">
+            <label for="field_{{ forloop.counter0 }}"><strong>{{ f.id }} · {{ f.label }} {% if f.critical %}<span class="warning">Wymagane</span>{% endif %}</strong><br>
+              {{ f.question }}<small>{{ f.reason }}</small>
+            </label>
+            {% if f.suggestion %}
+              <div><small>Propozycja AI do sprawdzenia</small><pre class="kqg-suggestion">{{ f.suggestion }}</pre></div>
+              <button type="button" class="copy-suggestion">Wstaw propozycję</button>
+            {% endif %}
+            <textarea id="field_{{ forloop.counter0 }}" name="field_{{ forloop.counter0 }}" class="kqg-answer" rows="3" placeholder="Wpisz odpowiedź">{{ f.submitted }}</textarea>
+          </div>
+          {% endfor %}
+        </section>
+      {% endif %}
+      <section class="panel stack" id="content">
+        <h2><label for="kqg-draft">Treść do wyszukiwania</label></h2>
+        <textarea id="kqg-draft" name="draft" rows="12" maxlength="100000" required>{{ draft }}</textarea>
+        <div class="row spread">
+          <small>Automatyczne scalenia: {{ review_state.cycles }} z {{ max_cycles }}</small>
+          <span class="warning" id="dirty-draft" hidden>Przed zatwierdzeniem sprawdź wprowadzone zmiany.</span>
+        </div>
+        {% if cycle_limit %}<p class="warning">Osiągnięto limit scaleń. Popraw tekst ręcznie i zweryfikuj albo poproś administratora o rozstrzygnięcie pytań.</p>{% endif %}
+        {% if not provider_issue %}
+          <label class="check"><input type="checkbox" name="consent" value="yes" required>
+            Zezwalam na przesłanie treści, uzupełnień i powiązanych fragmentów do OpenAI w ramach wybranej operacji. Zatwierdzenie obejmuje ponowną weryfikację.</label>
+          <div class="row">
+            {% if open_issues and not cycle_limit %}<button name="action" value="merge" id="merge-button">Scal odpowiedzi i sprawdź</button>{% endif %}
+            <button name="action" value="validate">Sprawdź poprawiony tekst</button>
+            {% if not cycle_limit %}<button name="action" value="cleanup">Uporządkuj przez AI</button>{% endif %}
+          </div>
+          {% if indexing_mode == "manual" %}
+            <label class="check"><input type="checkbox" name="start_now" value="yes" checked>Rozpocznij indeksowanie od razu po zatwierdzeniu</label>
+          {% endif %}
+          <div class="row">
+            <button class="primary" id="approve-button" name="action" value="approve" {% if blocked %}disabled{% endif %}>Zatwierdź i dodaj do kolejki</button>
+            {% if blocked %}<a href="#rag-workflow">Sprawdź przyczyny blokady ↑</a>{% endif %}
+          </div>
+        {% endif %}
+      </section>
+    </form>
+    {% if review_state.issues %}
+      <details class="panel" id="ledger">
+        <summary>Weryfikacja odpowiedzi i rejestr pytań ({{ review_state.issues|length }})</summary>
+        {% include "knowledge/_issue_ledger.html" %}
+      </details>
+    {% endif %}
+  {% endif %}
+{% endif %}
+{% if review %}
+  <details class="panel">
+    <summary>Oryginał i historia analiz ({{ review.history|length }})</summary>
+    <pre class="preview">{{ review.original }}</pre>
+    {% for entry in review.history %}
+      <details>
+        <summary>Wersja {{ forloop.counter }}{% if entry.timestamp %} · {{ entry.timestamp }}{% endif %}</summary>
+        <pre class="preview">{{ entry.draft }}</pre><p>{{ entry.report.summary }}</p>
+      </details>
+    {% endfor %}
+  </details>
+{% endif %}
+<p class="notice" id="kqg-progress" role="status" hidden>Trwa sprawdzanie. Poczekaj na wynik przed wysłaniem kolejnego formularza.</p>
+{% if current %}{{ review.draft|json_script:"stored-text" }}{% endif %}
+{% endblock %}
+{% block scripts %}{% include "knowledge/_review_scripts.html" %}{% endblock %}

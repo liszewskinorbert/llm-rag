@@ -1,0 +1,31 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        INSTALL_OCR: "${RAG_PDF_OCR:-0}"
+    init: true
+    ports:
+      - "127.0.0.1:${RAG_PORT:-8000}:8000"
+    environment:
+      RAG_PDF_OCR: "${RAG_PDF_OCR:-0}"
+      RAG_OCR_LANG: "${RAG_OCR_LANG:-pol}"
+      KQG_CLOUD_DEPARTMENTS: "${KQG_CLOUD_DEPARTMENTS:-}"
+      KQG_LOCAL_REVIEW:
+      DJANGO_SECRET_KEY:
+    volumes:
+      - app_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/accounts/login/',timeout=4).close()"]
+      start_period: 25s
+      interval: 15s
+      timeout: 6s
+      retries: 5
+
+volumes:
+  app_data:

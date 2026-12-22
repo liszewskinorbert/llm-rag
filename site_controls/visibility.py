@@ -24,6 +24,8 @@ def get_display(request):
 def display_context(request):
     match = request.resolver_match
     route = match.url_name if match else ""
+    if route in {"review_document", "document_text", "documents_check", "document_edit", "documents_upload", "upload"}:
+        route = "documents"
     if route not in {"home", "statistics", "history", "quality_dashboard", "documents"}:
         return {}
     return {"rag_site": get_display(request), "rag_site_route": route}

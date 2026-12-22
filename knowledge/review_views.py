@@ -1,4 +1,3 @@
-import json
 import logging
 import time
 from django.utils import timezone
@@ -14,9 +13,14 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
-from .models import Document, KnowledgeReview
+from .models import Document, KnowledgeReview, SharedCloudAIConfiguration
+from .document_import import ImportProblem, inspect_source, is_local, local_allowed
+from .indexing_queue import configuration
+from .workbench_documents import _batch_link, start_after_approval
+from .ai_providers import AIProviderError
 from .department_acl import department_filter, is_admin
-from .knowledge_review import analyze, blocked, cloud, digest, file_hash, policy, prepare_document, screen
+from .knowledge_review import analyze, blocked, cloud, digest, file_hash, policy, screen
+from .ingestion import prepare_document
 
 
 @login_required
@@ -27,16 +31,20 @@ def review_document(request, pk):
     if doc.owner_id!=request.user.pk and not is_admin(request.user):
         raise PermissionDenied
     review=KnowledgeReview.objects.filter(document=doc).first()
+    if request.method == 'GET' and doc.status == 'review' and local_allowed(doc.department) and (not review or is_local(review)):
+        return redirect(_batch_link('documents_check', [doc.pk]))
     if request.method=='POST':
         action=request.POST.get('action')
         started=time.perf_counter()
-        logger.warning('KQG: START | operacja=%s | dokument ID=%s',action,pk)
+        logger.debug('KQG: START | operacja=%s | dokument ID=%s',action,pk)
         try:
             if doc.status in ('processing','pending','superseded'):
                 raise ValidationError('Dokument znajduje się w kolejce lub trwa indeksowanie.')
             if action not in ('keep_related','clear_resolution','resolve_question') and request.POST.get('consent')!='yes':
                 raise ValidationError('Potwierdź dopuszczenie treści do przetwarzania w OpenAI.')
             policy(doc,request.user)
+            if is_local(review) and action != "analyze":
+                raise ValidationError("Najpierw wykonaj analizę zgodną z bieżącą polityką działu.")
             if action in ('keep_related','merge_related','clear_resolution'):
                 if not review or review.source_hash!=file_hash(doc) or review.validated_hash!=digest(review.draft):
                     raise ValidationError('Najpierw zweryfikuj aktualny dokument.')
@@ -107,6 +115,10 @@ def review_document(request, pk):
                 messages.success(request,'Decyzja zapisana. Sprawdź raport i zatwierdź dokument. Oryginały pozostają zachowane.')
             elif action=='analyze':
                 source=file_hash(doc)
+                if request.POST.get("source_hash") and request.POST["source_hash"] != source:
+                    raise ValidationError("Plik zmienił się od podglądu. Sprawdź go jeszcze raz.")
+                if review and request.POST.get("revision") and request.POST["revision"] != review.updated_at.isoformat():
+                    raise ValidationError("Wersja zmieniła się. Sprawdź ponownie treść przed analizą.")
                 original,_=prepare_document(doc.file.path)
                 draft=review.draft if review and review.source_hash==source else original
                 report=analyze(doc,request.user,draft)
@@ -146,7 +158,7 @@ def review_document(request, pk):
                             raise ValidationError('Stan dokumentu zmienił się. Odśwież stronę.')
                         review.history.append({'draft':review.draft,'report':review.report,'action':action,'user_id':request.user.pk,'timestamp':timezone.now().isoformat()})
                         review.report=report; review.approved_hash=''; review.save()
-                    logger.warning('KQG: automatyczne rozstrzygnięcie | zamknięto=%s | otwarte=%s',closed,remaining)
+                    logger.info('KQG: automatyczne rozstrzygnięcie | zamknięto=%s | otwarte=%s',closed,remaining)
                     messages.success(request,f'Zamknięto automatycznie: {closed}. Pozostałe otwarte: {remaining}. Treść dokumentu nie została zmieniona. Kontrola podobieństw i końcowa akceptacja nadal obowiązują.')
                     return redirect('review_document',pk=pk)
                 if action=='resolve_question':
@@ -188,9 +200,10 @@ def review_document(request, pk):
                         review.save()
                         if review.approved_hash:
                             current.status='pending'; current.error=''; current.save(update_fields=['status','error'])
-                            from .workbench_documents import start_after_approval
                             transaction.on_commit(lambda: start_after_approval(request, pk))
                     messages.info(request,'Dokument dodany do kolejki.' if review.approved_hash else 'Wykryto nierozwiązane braki lub podobieństwa.')
+                    if review.approved_hash:
+                        return redirect(_batch_link("documents", [pk]))
                     return redirect('review_document',pk=pk)
                 draft=request.POST.get('draft','').replace('\r\n','\n').strip()
                 if not draft: raise ValidationError('Treść nie może być pusta.')
@@ -228,23 +241,80 @@ def review_document(request, pk):
             logger.warning('KQG: odmowa dostępu | dokument ID=%s',pk)
             raise
         except ValidationError as exc:
-            logger.warning('KQG: walidacja | dokument ID=%s | %s',pk,exc.messages)
-            messages.error(request,' '.join(exc.messages))
+            logger.info("KQG: walidacja | dokument ID=%s", pk)
+            messages.error(request, " ".join(exc.messages))
+            if action in ("merge", "cleanup", "validate", "approve") and review and "draft" in request.POST:
+                return _review_page(request, doc, review, preserve_input=True)
+        except (AIProviderError, ImportProblem) as exc:
+            messages.error(request, str(exc))
+            if review and "draft" in request.POST:
+                return _review_page(request, doc, review, preserve_input=True)
         except Exception:
             logger.exception('KQG: błąd | dokument ID=%s | operacja=%s',pk,action)
-            messages.error(request,'Nie udało się przeprowadzić operacji. Sprawdź terminal Django.')
+            messages.error(request,'Nie udało się przeprowadzić operacji. Spróbuj ponownie lub skontaktuj się z administratorem.')
         finally:
-            logger.warning('KQG: KONIEC | operacja=%s | czas=%.2f s',action,time.perf_counter()-started)
+            logger.debug('KQG: KONIEC | operacja=%s | czas=%.2f s',action,time.perf_counter()-started)
         return redirect('review_document',pk=pk)
-    reasons=resolution.reasons(review.report) if review else []
+    return _review_page(request, doc, review)
+
+
+def _review_page(request, doc, review, *, preserve_input=False):
+    """Show the current step and any blocker before asking for cloud consent."""
+    provider_issue = ""
+    readonly = doc.status in ("pending", "processing", "superseded")
+    source_hash, extracted, notes = "", "", []
+    try:
+        policy(doc, request.user)
+    except PermissionDenied as exc:
+        provider_issue = str(exc)
+    if not provider_issue and not SharedCloudAIConfiguration.objects.filter(
+        pk=1, is_active=True, llm_provider="openai"
+    ).exclude(openai_key_ciphertext="").exists():
+        provider_issue = "Brakuje aktywnego profilu OpenAI z kluczem. Poproś administratora o jego konfigurację."
+    try:
+        if not doc.file:
+            raise OSError
+        source_hash = file_hash(doc)
+        if not review or review.source_hash != source_hash or is_local(review):
+            if is_local(review) and review.source_hash == source_hash:
+                extracted = review.draft
+            else:
+                extracted, meta = inspect_source(doc.file.path)
+                notes = meta["notes"]
+            screen(extracted)
+    except (OSError, ImportProblem, ValidationError) as exc:
+        if isinstance(exc, ValidationError):
+            provider_issue = " ".join(exc.messages)
+            extracted = ""
+        else:
+            provider_issue = str(exc) if isinstance(exc, ImportProblem) else "Nie można odczytać pliku źródłowego."
+
+    reasons = resolution.reasons(review.report) if review else []
     if review:
         try:
-            resolution.assert_fresh(doc,review.report)
+            resolution.assert_fresh(doc, review.report)
         except ValidationError:
-            reasons.append('Dokument powiązany został zmieniony. Ponów analizę.')
-        if not convergence.clean_output(review.draft): reasons.append('Dokument zawiera sekcje raportów lub pytań. Uporządkuj go przed indeksowaniem.')
-        if review.validated_hash!=digest(review.draft): reasons.append('Treść wymaga ponownej weryfikacji.')
-        if doc.status=='superseded': reasons.append('Dokument zastąpiony po scaleniu; zachowano oryginał.')
-    st=convergence.state(review.report) if review else None
-    max_cycles,_=convergence.configuration()
-    return render(request,'knowledge/review_document.html',{'doc':doc,'review':review,'blocked':not review or bool(reasons),'block_reasons':reasons,'comparison_rows':resolution.rows(doc,request.user,review),'review_state':st,'open_issues':[i for i in st['issues'] if i['status']=='open'] if st else [],'max_cycles':max_cycles,'cycle_limit':bool(st and st['cycles']>=max_cycles)})
+            reasons.append("Dokument powiązany został zmieniony. Ponów analizę.")
+        if not convergence.clean_output(review.draft):
+            reasons.append("Dokument zawiera sekcje raportów lub pytań. Uporządkuj go przed indeksowaniem.")
+        if review.validated_hash != digest(review.draft):
+            reasons.append("Treść wymaga ponownej weryfikacji.")
+    current = bool(review and not is_local(review) and review.source_hash == source_hash)
+    st = convergence.state(review.report) if current else None
+    issues = [i for i in st["issues"] if i["status"] == "open"] if st else []
+    max_cycles, _ = convergence.configuration()
+    draft = review.draft if current else extracted
+    if preserve_input and current and request.POST.get("revision") == review.updated_at.isoformat():
+        draft = request.POST.get("draft", draft)
+        for i, issue in enumerate(issues):
+            issue["submitted"] = request.POST.get(f"field_{i}", "")
+    return render(request, "knowledge/review_document.html", {
+        "doc": doc, "review": review, "current": current, "step": 3 if readonly else 2,
+        "blocked": not current or bool(reasons), "block_reasons": reasons,
+        "comparison_rows": resolution.rows(doc, request.user, review) if current else [],
+        "review_state": st, "open_issues": issues, "max_cycles": max_cycles,
+        "cycle_limit": bool(st and st["cycles"] >= max_cycles),
+        "indexing_mode": configuration()[0], "draft": draft, "source_hash": source_hash,
+        "provider_issue": provider_issue, "notes": notes, "readonly": readonly,
+        "back": _batch_link("documents", [doc.pk]),
+    })

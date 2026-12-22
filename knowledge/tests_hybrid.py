@@ -59,3 +59,20 @@ class HybridOpenAIWithLocalEmbeddingsTests(TestCase):
         self.local.save()
         with ai_scope(self.other), self.assertRaises(AIProviderError):
             embedding_identifier()
+
+    @patch("knowledge.ai_providers.current_config")
+    def test_api_embedding_identifier_includes_model_options(self, config):
+        config.return_value = self.cloud
+        self.cloud.embedding_provider = "openai"
+        self.cloud.embedding_api_extra = {"dimensions": 256}
+        first = embedding_identifier()
+        self.cloud.embedding_api_extra = {"dimensions": 512}
+        self.assertNotEqual(first, embedding_identifier())
+
+    @patch("knowledge.ai_providers.requests.post")
+    def test_ollama_rejects_redirects_without_sending_the_prompt_onward(self, post):
+        post.return_value.status_code = 307
+        with ai_scope(self.other), self.assertRaisesMessage(AIProviderError, "przekierowania"):
+            embeddings(["test"])
+        self.assertFalse(post.call_args.kwargs["allow_redirects"])
+        post.return_value.json.assert_not_called()

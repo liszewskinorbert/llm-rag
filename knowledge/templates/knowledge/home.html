@@ -1,49 +1,125 @@
-<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Local RAG • Django</title>
-<style>body{font-family:system-ui,Arial,sans-serif;background:#f1f5f9;color:#17243b;margin:0}header{background:#17243b;color:white;padding:16px 5%;display:flex;justify-content:space-between}main{max-width:1060px;margin:32px auto;padding:0 20px}.card{background:white;padding:24px;border-radius:14px;box-shadow:0 5px 20px #17243b12;margin-bottom:20px}textarea{width:100%;height:110px;padding:12px;box-sizing:border-box;font:inherit;border:1px solid #cad4e1;border-radius:8px}button{background:#2158bb;color:white;padding:10px 18px;border:0;border-radius:8px;cursor:pointer}input[type=file]{padding:10px 0}small,.muted{color:#64748b}.message{padding:12px;background:#eff6ff;border-radius:8px;margin:12px 0}.answer{white-space:pre-wrap;line-height:1.6;background:#f7fafc;padding:18px;border-radius:8px}.doc{padding:12px 0;border-bottom:1px solid #e6eaf0;display:flex;justify-content:space-between;gap:12px;align-items:center}.bad{color:#b91c1c}.good{color:#047857}details{margin:12px 0}blockquote{border-left:3px solid #94a3b8;padding-left:12px;white-space:pre-wrap}</style>{% include "knowledge/_workbench_style.html" %}
-{% include "knowledge/_theme_public.html" %}
-</head><body class="rag-ui rag-legacy">
-<header><strong>RAG / Baza wiedzy</strong><div>{{ request.user.username }} · <form style="display:inline" action="{% url 'logout' %}" method="post">{% csrf_token %}<button>Wyloguj</button></form></div></header><main>{% include "site_controls/navigation.html" %}
-
-{% for message in messages %}<div class="message">{{ message }}</div>{% endfor %}
+{% extends "knowledge/document_base.html" %}
+{% block title %}Pytania do dokumentów{% endblock %}
+{% block heading %}
+<div class="row spread">
+  <a class="back" href="{% url 'documents' %}#library">{% include "knowledge/_document_icon.html" with icon="library" %}Biblioteka</a>
+  <div class="row"><small>{{ request.user.username }}</small>
+    <form action="{% url 'logout' %}" method="post">{% csrf_token %}<button class="compact">Wyloguj</button></form>
+  </div>
+</div>
+<div class="heading">
+  <div>
+    <div class="eyebrow">Baza wiedzy</div>
+    <h1 id="rag-workbench-title">Pytania do dokumentów</h1>
+    {% if selected_doc %}
+    <p>Zakres: <strong>{{ selected_doc.filename }}</strong> · <a href="{% url 'home' %}">Wszystkie dokumenty</a></p>
+    {% elif ready_count %}
+    <p class="muted">Dostępne dokumenty: {{ ready_count }}. {% if text_count %}Tylko w wyszukiwaniu tekstowym: {{ text_count }}.{% endif %}</p>
+    {% else %}
+    <p class="muted">Nie masz jeszcze gotowych dokumentów. <a href="{% url 'documents' %}">Przejdź do biblioteki i dodaj pierwszy plik</a>.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<style>
+  #rag-workbench {overflow-wrap:anywhere}
+  #rag-workbench .rag-wb-grid {display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); align-items:start; gap:18px}
+  #rag-workbench .answer {white-space:pre-wrap; padding:16px; background:var(--rag-input); border:1px solid var(--line); border-radius:12px; line-height:1.7}
+  #rag-workbench :is(h3,details) {margin:14px 0}
+  #rag-workbench .rag-wb-source {background:var(--rag-input); border:1px solid var(--line); padding:14px; border-radius:12px; scroll-margin-top:12px}
+  #rag-workbench .rag-wb-source:target {border-color:var(--mint)}
+  #rag-workbench .rag-wb-cite {font-weight:750}
+  #rag-workbench blockquote {margin:14px 0; padding-left:14px; border-left:3px solid #59809a; white-space:pre-wrap}
+  #rag-workbench table {display:block; overflow-x:auto}
+  #rag-workbench .rag-wb-card {min-width:0}
+  #rag-workbench p {margin:9px 0}
+  #rag-workbench .check {margin:6px 0}
+  #rag-workbench mark {color:var(--rag-ink); background:var(--mint); border-radius:3px}
+  #rag-workbench .result+.result {border-top:1px solid var(--line); padding-top:18px; margin-top:18px}
+  #rag-workbench .question-mode {display:flex; gap:14px; flex-wrap:wrap}
+  #rag-workbench .question-mode label {font-weight:650}
+  @media(max-width:820px) {#rag-workbench .rag-wb-grid {grid-template-columns: minmax(0,1fr)}}
+</style>
 <div id="rag-workbench">
-<div class="rag-wb-intro"><span class="rag-wb-kicker">RAG / Baza wiedzy</span><h1 id="rag-workbench-title">Pytania do dokumentów</h1><p>Zapytaj o dowolny fragment i sprawdź, skąd pochodzi odpowiedź.</p></div>
 <div class="rag-wb-grid">
-<section class="card rag-wb-card" aria-labelledby="rag-question-heading"><h2 id="rag-question-heading">Zadaj pytanie</h2><form method="post" id="ask-form">{% csrf_token %}<input type="hidden" name="action" value="ask"><label for="rag-question-input" class="rag-wb-sr">Twoje pytanie</label><textarea id="rag-question-input" name="question" maxlength="1500" placeholder="Np. Jakie obowiązki opisuje instrukcja?" required>{{ question|default:'' }}</textarea>{% if request.user.is_staff %}<p><label><input type="checkbox" name="rag_cloud_consent" value="1"> Zezwalam na przesłanie tego pytania i dopuszczonych źródeł do OpenAI; nie zawierają danych niedopuszczonych do chmury.</label><br><small>Dotyczy tylko tego zapytania. Wszystkie wybrane działy muszą mieć zgodę RAG. W przeciwnym razie przetwarzanie pozostaje lokalne. Jeżeli administrator dopuścił korektę, możliwe jest jedno dodatkowe wywołanie API.</small></p>{% endif %}{% if request.user.is_superuser %}<p><label><input type="checkbox" name="rag_fresh" value="1" {% if rag_fresh %}checked{% endif %}> Test v4.18.1 — pomiń cache odpowiedzi i pokaż ranking oraz kontekst</label></p>{% endif %}<p><button type="submit" id="ask-submit">Znajdź i opracuj odpowiedź</button></p></form>
-{% if answer %}<h3>Odpowiedź</h3><div class="answer" id="rag-answer-text">{{ answer }}</div>{% if diagnostics.routing %}<details class="diagnostics" open><summary><strong>Routing AI v4.18.1 — rzeczywista ścieżka odpowiedzi</strong></summary>
-<p>Konfiguracja użytkownika: <code>{{ diagnostics.routing.configured_provider }} / {{ diagnostics.routing.configured_model }}</code><br>
-Wybrana ścieżka: <strong>{{ diagnostics.provider }}</strong> · Model odpowiedzi: <code>{{ diagnostics.model }}</code><br>
-{% if diagnostics.routing.answer_from_cache %}Odpowiedź z cache Django — nie wykonano nowego wywołania generującego.{% elif diagnostics.routing.actual_provider == 'none' %}Nie wykonano generowania LLM.{% elif diagnostics.routing.actual_provider == 'openai' %}Model zwrócony przez API: <code>{{ diagnostics.routing.actual_model|default:"nie podano" }}</code>{% else %}Użyto lokalnej Ollamy: <code>{{ diagnostics.routing.actual_model }}</code>{% endif %}</p>
-<p>Embeddingi: {{ diagnostics.routing.embedding_provider }} / <code>{{ diagnostics.routing.embedding_model }}</code><br>
-Zgoda dla pytania: {{ diagnostics.routing.cloud_requested|yesno:"tak,nie" }} · Chmura dopuszczona: {{ diagnostics.routing.cloud_allowed|yesno:"tak,nie" }}<br>
-Wybrane działy: {% for d in diagnostics.routing.departments %}{{ d }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}<br>
-Powód: {{ diagnostics.routing.reason }}</p>
-<p>Czas generowania: {{ diagnostics.generation_ms }} ms · Wywołania z zarejestrowanymi metrykami OpenAI: {{ diagnostics.usage.calls|default:"0" }}</p>
-{% if request.user.is_staff %}{% for call in diagnostics.routing.api_calls %}<p>API #{{ forloop.counter }}: HTTP {{ call.http_status }} · model {{ call.model|default:"nie podano" }} · status {{ call.status }}<br><small>ID odpowiedzi: {{ call.id|default:"—" }} · ID żądania: {{ call.request_id|default:"—" }}</small></p>{% endfor %}{% if diagnostics.routing.retry_attempted %}<p>Ponowienie OpenAI: {% if diagnostics.routing.retry_used %}użyto drugiej odpowiedzi{% elif diagnostics.routing.retry_failed %}nie powiodło się — zachowano pierwszą{% else %}zachowano pierwszą odpowiedź{% endif %}</p>{% endif %}{% if diagnostics.usage.calls %}<p>Tokeny wejścia / wyjścia: {{ diagnostics.usage.input_tokens }} / {{ diagnostics.usage.output_tokens }} · koszt szacunkowy: {% if diagnostics.usage.cost_usd is not None %}{{ diagnostics.usage.cost_usd }} USD{% else %}nieustalony{% endif %}</p>{% endif %}{% endif %}
-{% if diagnostics.routing.answer_incomplete %}<p class="bad">API zgłosiło niekompletną odpowiedź. Sprawdź źródła i limit tokenów.</p>{% endif %}{% if diagnostics.routing.quality_issues %}<p class="bad">Kontrola heurystyczna: {{ diagnostics.routing.quality_issues|join:", " }}. Nie jest to pełna weryfikacja merytoryczna.</p>{% endif %}
-</details>{% endif %}{% if rag_site.overview and diagnostics %}<details class="diagnostics" open><summary><strong>Diagnostyka RAG</strong></summary><p>Model: <code>{{ diagnostics.model }}</code> · {% if diagnostics.cache_hit %}<strong class="good">CACHE HIT — odpowiedź z pamięci</strong>{% else %}Nowa odpowiedź{% endif %} · Przeszukano: {{ diagnostics.chunk_count }} fragmentów · Wybrano: {{ diagnostics.selected_count }}</p><p>Czas wyszukiwania (łącznie z embeddingiem): {{ diagnostics.search_ms }} ms · generowania: {{ diagnostics.generation_ms }} ms · łącznie: {{ diagnostics.total_ms }} ms</p><p class="muted">Ranking: cosine + BM25 + RRF, reranking intencji v4.18 (jeśli włączony). Bez dodatkowego modelu AI.</p></details>{% endif %}
-{% if request.user.is_superuser and diagnostics.cache_bypassed %}
-<details open><summary><strong>Advanced RAG v4.18.1 — test bez cache</strong></summary>
-<p>Intencja: {{ diagnostics.advanced_trace.intent }} · Cache odpowiedzi pominięty · Liczba embeddingów zapytań: {{ diagnostics.embedded_query_count|default:"0" }}</p>
-<p>Warianty leksykalne:</p><ul>{% for v in diagnostics.advanced_trace.variants %}<li>{{ v }}</li>{% endfor %}</ul>
-<div style="overflow-x:auto"><table><thead><tr><th>Chunk</th><th>Sekcja</th><th>Cosine</th><th>Cosine wariantu**</th><th>BM25*</th><th>Baza</th><th>Pokrycie słów</th><th>Intencja</th><th>Wynik</th></tr></thead><tbody>{% for c in diagnostics.advanced_trace.candidates %}<tr><td>#{{ c.chunk_id }}</td><td>{{ c.section }}</td><td>{{ c.cosine }}</td><td>{{ c.variant_cosine }}</td><td>{{ c.bm25 }}</td><td>{{ c.base }}</td><td>{{ c.coverage }}</td><td>{{ c.intent_score }}</td><td>{{ c.final }}</td></tr>{% endfor %}</tbody></table></div>
-<small>* BM25 po opcjonalnym rozszerzeniu leksykalnym. ** 0 gdy nie użyto dodatkowego embeddingu. Baza = ranking hybrydowy przed premią za intencję i pokrycie słów. Punktacja nie jest prawdopodobieństwem.</small>
-<p>Wybrane fragmenty: {% for s in sources %}#{{ s.chunk_id }} {% endfor %}</p>
-<details><summary>Pełny kontekst przekazany do funkcji answer()</summary><blockquote>{{ diagnostics.llm_context }}</blockquote></details>
-<details><summary>Prompt logiczny (bez nagłówków HTTP i sekretów; z cache nie jest wysyłany)</summary><blockquote>{{ diagnostics.logical_system }}</blockquote><blockquote>{{ diagnostics.logical_prompt }}</blockquote></details>
-{% if diagnostics.cloud_retry_system %}<details><summary>Instrukcje systemowe opcjonalnego ponowienia OpenAI</summary><blockquote>{{ diagnostics.cloud_retry_system }}</blockquote></details>{% endif %}{% if diagnostics.advanced_retry_attempted %}<p>Ponowienie: {% if diagnostics.advanced_retry_used %}użyto drugiej odpowiedzi{% elif diagnostics.advanced_retry_failed %}błąd ponowienia — zachowano pierwszą odpowiedź{% else %}zachowano pierwszą odpowiedź{% endif %}</p><p>{{ diagnostics.retry_question }}</p>{% endif %}
-</details>{% endif %}
-{% if rag_site.timings %}{% include "knowledge/_rag_timing.html" %}{% endif %}
-{% if rag_site.answer_quality %}{% include "knowledge/_rag_quality.html" %}{% endif %}
-{% if rag_site.usage %}{% include "knowledge/_rag_usage.html" %}{% endif %}{% if diagnostics.query_id %}<p><a href="{% url 'history' %}">Oceń tę odpowiedź w archiwum zapytań →</a></p>{% endif %}
-{% endif %}</section>
-<aside class="card rag-wb-card rag-wb-sources" aria-labelledby="rag-sources-heading"><h2 id="rag-sources-heading">Źródła</h2>
-{% if answer %}{% for s in sources %}<details class="rag-wb-source" id="rag-source-{{ s.number }}"><summary>[{{ s.number }}] {{ s.filename }} · fragment {{ s.position }} {% if s.page_number %} · strona PDF {{ s.page_number }}{% endif %}{% if s.section_title %} · sekcja {{ s.section_title }}{% endif %}{% if rag_site.overview %} · podobieństwo {{ s.score }} · słowa {{ s.lexical_score }} · BM25 {{ s.bm25|default:"–" }} · ranking {{ s.ranking_score|default:"–" }}{% endif %}</summary><blockquote>{{ s.excerpt }}</blockquote><a href="{% url 'download_document' s.document_id %}" target="_blank" rel="noopener">Otwórz dokument źródłowy</a></details>{% empty %}<p class="muted">Brak dopasowanych fragmentów.</p>{% endfor %}
-{% else %}<p class="rag-wb-empty">Po zadaniu pytania zobaczysz tutaj fragmenty dokumentów użyte w odpowiedzi.</p>{% endif %}</aside></div></div>
-
-  
-
-
-
-
-</main>{% include "knowledge/_workbench_citations.html" %}
-</body></html>
+  <section class="panel rag-wb-card" aria-labelledby="rag-question-heading">
+    <form method="post" id="ask-form" class="stack">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="ask">
+      {% if selected_doc %}<input type="hidden" name="document" value="{{ selected_doc.pk }}">{% endif %}
+      <h2 id="rag-question-heading">Czego szukasz?</h2>
+      {% if text_only %}
+      <input type="hidden" name="mode" value="text">
+      <small>Wyszukiwanie tekstowe działa bez AI. Aby zadawać pytania modelowi, w bibliotece wybierz „Dodaj indeks AI” w menu pliku.</small>
+      {% else %}
+      <div class="question-mode" role="group" aria-label="Tryb wyszukiwania">
+        <label class="check"><input type="radio" name="mode" value="answer" {% if not use_text %}checked{% endif %}>Odpowiedź AI</label>
+        <label class="check"><input type="radio" name="mode" value="text" {% if use_text %}checked{% endif %}>Fragmenty bez AI</label>
+      </div>
+      {% endif %}
+      <label for="rag-question-input" class="sr">Pytanie lub wyszukiwana fraza</label>
+      <textarea id="rag-question-input" name="question" rows="4" maxlength="1500" placeholder="Np. Kiedy odbywa się przegląd serwera?" required>{{ question|default:'' }}</textarea>
+      {% if request.user.is_staff and not text_only %}
+      <details id="ai-options">
+        <summary>Opcje odpowiedzi AI</summary>
+        <label class="check"><input type="checkbox" name="rag_cloud_consent" value="1">Zezwalam na przesłanie tego pytania i dopuszczonych źródeł do OpenAI. Nie zawierają danych niedopuszczonych do chmury.</label>
+        <small>Zgoda dotyczy tylko tego pytania. Każdy dział musi dopuszczać wysyłkę. Jeśli administrator dopuścił korektę, możliwe jest jedno dodatkowe wywołanie API.</small>
+        {% if request.user.is_superuser %}<label class="check"><input type="checkbox" name="rag_fresh" value="1" {% if rag_fresh %}checked{% endif %}>Pomiń pamięć odpowiedzi i pokaż ranking oraz kontekst</label>{% endif %}
+      </details>
+      {% endif %}
+      <div class="row spread">
+        <button class="primary" type="submit" id="ask-submit">{% if use_text %}Szukaj w tekście{% else %}Znajdź odpowiedź{% endif %}</button>
+        <small>Ctrl + Enter</small>
+      </div>
+    </form>
+    {% if answer %}
+      <h3>Odpowiedź</h3>
+      <div class="answer" id="rag-answer-text">{{ answer }}</div>
+      {% include "knowledge/_answer_diagnostics.html" %}
+    {% endif %}
+  </section>
+  <aside class="panel rag-wb-card" aria-labelledby="rag-sources-heading">
+    <div class="section-head"><h2 id="rag-sources-heading">{% include "knowledge/_document_icon.html" with icon="file" %}Źródła</h2></div>
+    {% if answer %}
+      {% for s in sources %}
+      <details class="rag-wb-source" id="rag-source-{{ s.number }}" {% if forloop.first %}open{% endif %}>
+        <summary>[{{ s.number }}] {{ s.filename }} · fragment {{ s.position }} {% if s.page_number %} · strona PDF {{ s.page_number }}{% endif %}{% if s.section_title and s.section_title|slice:":7" != "Strona " or s.section_title and not s.page_number %} · {{ s.section_title }}{% endif %}</summary>
+        {% if rag_site.overview %}<small>Podobieństwo {{ s.score }} · słowa {{ s.lexical_score }} · BM25 {{ s.bm25|default:"–" }} · ranking {{ s.ranking_score|default:"–" }}</small>{% endif %}
+        <blockquote>{{ s.excerpt }}</blockquote>
+        <div class="row">
+          {% if s.chunk_id %}<a href="{% url 'document_text' s.document_id %}#chunk-{{ s.chunk_id }}">Pokaż w dokumencie</a>{% endif %}
+          <a href="{% url 'download_document' s.document_id %}{% if s.page_number %}#page={{ s.page_number }}{% endif %}" target="_blank" rel="noopener">Oryginał</a>
+        </div>
+      </details>
+      {% empty %}<p class="muted">Brak dopasowanych fragmentów. Spróbuj wyszukiwania tekstowego.</p>{% endfor %}
+    {% elif searched %}
+      <p class="muted">Przeszukano tekst lokalnie. Podświetlone słowa pochodzą z zapytania. Nie wygenerowano odpowiedzi AI.</p>
+      <a href="#results">Przejdź do wyników ({{ matches|length }})</a>
+    {% else %}
+      <p class="muted">Po wyszukaniu zobaczysz tu źródła. Możesz sprawdzić pełny kontekst i pobrać oryginał.</p>
+      <p class="muted">Chcesz zawęzić zakres? W bibliotece wybierz „Szukaj” lub „Zapytaj” przy konkretnym pliku.</p>
+    {% endif %}
+  </aside>
+</div>
+{% if searched %}
+<section class="panel" id="results" aria-labelledby="results-title">
+  <div class="section-head"><h2 id="results-title">Pasujące fragmenty</h2><small>Wyświetlono: {{ matches|length }} · do 20 wyników</small></div>
+  {% for m in matches %}
+  <article class="result">
+    <h3><a href="{% url 'document_text' m.chunk.document_id %}#chunk-{{ m.chunk.pk }}">{{ m.chunk.document.filename }}</a></h3>
+    <small>{{ m.chunk.document.department.name|default:"Bez działu" }} · Fragment {{ m.chunk.position|add:1 }}{% if m.chunk.page_number %} · Strona {{ m.chunk.page_number }}{% endif %}{% if m.chunk.section_title and m.chunk.section_title|slice:":7" != "Strona " or m.chunk.section_title and not m.chunk.page_number %} · {{ m.chunk.section_title }}{% endif %}</small>
+    <blockquote>{% for part,hit in m.parts %}{% if hit %}<mark>{{ part }}</mark>{% else %}{{ part }}{% endif %}{% endfor %}</blockquote>
+    <div class="row">
+      <a href="{% url 'document_text' m.chunk.document_id %}#chunk-{{ m.chunk.pk }}">Pokaż w dokumencie</a>
+      <a href="{% url 'download_document' m.chunk.document_id %}{% if m.chunk.page_number %}#page={{ m.chunk.page_number }}{% endif %}" target="_blank" rel="noopener">Oryginał</a>
+    </div>
+  </article>
+  {% empty %}
+  <p>Nie znaleziono pasujących słów. Sprawdź pisownię lub wpisz krótszą frazę.{% if selected_doc %} Możesz też <a href="{% url 'home' %}">przeszukać całą bazę</a>.{% endif %}</p>
+  {% endfor %}
+</section>
+{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}{% include "knowledge/_workbench_citations.html" %}{% endblock %}

@@ -1,0 +1,31 @@
+services:
+  app:
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      RAG_DB_ENGINE: postgresql
+      POSTGRES_HOST: db
+      POSTGRES_DB: llm_rag
+      POSTGRES_USER: llm_rag
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Ustaw POSTGRES_PASSWORD w pliku .env lub środowisku}"
+    volumes:
+      - pg_app_data:/data
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: llm_rag
+      POSTGRES_USER: llm_rag
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Ustaw POSTGRES_PASSWORD w pliku .env lub środowisku}"
+    volumes:
+      - pg_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "llm_rag", "-d", "llm_rag"]
+      start_period: 10s
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+volumes:
+  pg_app_data:
+  pg_db:
